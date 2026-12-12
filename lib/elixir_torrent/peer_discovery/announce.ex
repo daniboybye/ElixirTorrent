@@ -3,7 +3,9 @@ defmodule PeerDiscovery.Announce do
   GenServer scheduling HTTP/UDP tracker announces, scrapes, and DHT peer merges per torrent.
   """
 
-  use GenServer
+  # :transient: the process exits normally when its torrent is gone, and must
+  # not be restarted then.
+  use GenServer, restart: :transient
   use Via
 
   import Process, only: [send_after: 3]
