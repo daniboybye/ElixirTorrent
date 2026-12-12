@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Security
+
+- A torrent can no longer write or delete files outside the download folder. In
+  v1 and hybrid multi-file torrents, `..` in a file path (and `..` as the torrent
+  name) was passed to the filesystem as it was. Every path component is now
+  sanitized.
+
 ### Fixed
 
 - Magnet metadata fetches no longer lose connection slots. Waiting for a free

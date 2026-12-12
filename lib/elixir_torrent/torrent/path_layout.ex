@@ -41,6 +41,10 @@ defmodule Torrent.PathLayout do
   """
   @spec layout_path(info(), [String.t()]) :: [String.t()]
   def layout_path(info, path) when is_map(info) and is_list(path) do
+    # Every component is chosen by whoever made the torrent (and, for a magnet,
+    # arrives from peers), so none may reach the filesystem unsanitized.
+    path = sanitize_components(path)
+
     case info do
       %{"length" => _, "name" => name} ->
         [sanitize_name(name)]
@@ -54,8 +58,6 @@ defmodule Torrent.PathLayout do
 
       # BEP 52 pure-v2 multifile torrents use `file tree` instead of `files`.
       %{"file tree" => _, "name" => name} ->
-        path = Enum.map(path, &sanitize_v2_component/1)
-
         if wrap_v2_loose_files?(info) do
           [sanitize_name(name) | path]
         else
@@ -84,20 +86,38 @@ defmodule Torrent.PathLayout do
 
   defp wrap_v2_loose_files?(_), do: false
 
-  # BEP 52 file-tree components are untrusted and may use traversal names.
-  defp sanitize_v2_component(component) when component in [".", ".."], do: "_"
-  defp sanitize_v2_component(component), do: sanitize_name(component)
+  # Empty components add nothing to a path (`Path.join/1` skips them), so they
+  # are dropped instead of becoming a directory of their own.
+  @spec sanitize_components([String.t()]) :: [String.t()]
+  defp sanitize_components(path) do
+    case Enum.reject(path, &(&1 == "")) do
+      [] -> ["download"]
+      components -> Enum.map(components, &sanitize_name/1)
+    end
+  end
 
+  @doc """
+  Turns one untrusted name into a single, harmless path component.
+
+  Separators become `_` and so do `.` and `..`, which would otherwise walk out
+  of the download folder. On Windows `:` is replaced too, since `C:` as a
+  component restarts the path on another drive.
+  """
   @spec sanitize_name(String.t()) :: String.t()
   def sanitize_name(name) when is_binary(name) do
     sanitized =
       name
-      |> String.replace(~r|[/\\]|, "_")
+      |> String.replace(separators(:os.type()), "_")
       |> String.replace(<<0>>, "")
 
     case sanitized do
       "" -> "download"
+      dots when dots in [".", ".."] -> "_"
       sanitized -> sanitized
     end
   end
+
+  @spec separators({atom(), atom()}) :: [String.t()]
+  defp separators({:win32, _}), do: ["/", "\\", ":"]
+  defp separators(_), do: ["/", "\\"]
 end
