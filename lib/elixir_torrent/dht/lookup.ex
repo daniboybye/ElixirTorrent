@@ -2,8 +2,10 @@ defmodule DHT.Lookup do
   @moduledoc """
   BEP 5 § Peer lookup — iterative get_peers / find_node shortlist logic (pure functions).
 
-  Maintains the alpha=3 closest-node frontier, merges newly discovered nodes,
-  and terminates when the shortlist stops improving or peers are found.
+  Maintains the @k closest nodes heard of so far, queries them alpha=3 at a time
+  and converges once all of them have been queried. An entry carries the node's
+  address: most of the nodes a lookup reaches are never admitted to the routing
+  table (their buckets are full), so the table cannot be used to find them again.
   """
 
   alias DHT.{Compact, RoutingTable}
@@ -13,7 +15,12 @@ defmodule DHT.Lookup do
 
   @type target :: RoutingTable.node_id()
   @type candidate :: RoutingTable.entry() | Compact.contact()
-  @type shortlist_entry :: %{id: RoutingTable.node_id(), queried?: boolean()}
+  @type shortlist_entry :: %{
+          required(:id) => RoutingTable.node_id(),
+          required(:queried?) => boolean(),
+          optional(:ip) => :inet.ip_address(),
+          optional(:port) => :inet.port_number()
+        }
 
   @doc "Build an initial shortlist of up to `@k` closest nodes from the routing table."
   @spec initial_shortlist(RoutingTable.t() | DHT.RoutingTables.t(), target()) :: [
@@ -22,13 +29,13 @@ defmodule DHT.Lookup do
   def initial_shortlist(%{v4: _, v6: _} = tables, target) do
     tables
     |> DHT.RoutingTables.closest(target, @k)
-    |> Enum.map(&%{id: &1.id, queried?: false})
+    |> Enum.map(&new_entry/1)
   end
 
   def initial_shortlist(table, target) do
     table
     |> RoutingTable.closest(target, @k)
-    |> Enum.map(&%{id: &1.id, queried?: false})
+    |> Enum.map(&new_entry/1)
   end
 
   @doc """
@@ -51,56 +58,51 @@ defmodule DHT.Lookup do
     {merge_shortlist(shortlist, marked), queries}
   end
 
-  @doc "Merge newly discovered nodes into the shortlist, keeping the `@k` closest."
-  @spec merge_nodes([shortlist_entry()], [Compact.contact() | RoutingTable.entry()], target()) ::
-          [shortlist_entry()]
-  def merge_nodes(shortlist, nodes, target) do
-    existing = Map.new(shortlist, &{&1.id, &1})
+  @doc """
+  Merge newly discovered nodes into the shortlist, keeping the `@k` closest.
 
+  Entries already in the shortlist keep their `queried?` flag and address. Ids in
+  `excluded` (ourselves, nodes that did not answer) are never added.
+  """
+  @spec merge_nodes(
+          [shortlist_entry()],
+          [Compact.contact() | RoutingTable.entry()],
+          target(),
+          MapSet.t()
+        ) :: [shortlist_entry()]
+  def merge_nodes(shortlist, nodes, target, excluded \\ MapSet.new()) do
     nodes
-    |> Enum.uniq_by(&node_id/1)
-    |> Enum.reduce(existing, fn node, acc ->
-      id = node_id(node)
-
-      Map.update(acc, id, %{id: id, queried?: false}, fn existing_entry ->
-        %{existing_entry | id: id}
-      end)
-    end)
-    |> Map.values()
-    |> Enum.sort_by(&RoutingTable.distance(&1.id, target))
-    |> Enum.take(@k)
+    |> Enum.reject(&MapSet.member?(excluded, &1.id))
+    |> Enum.map(&new_entry/1)
+    |> closest_entries(shortlist, target)
   end
+
+  @doc "Remove a node that did not answer, so the next closest one takes its place."
+  @spec drop_node([shortlist_entry()], RoutingTable.node_id()) :: [shortlist_entry()]
+  def drop_node(shortlist, id), do: Enum.reject(shortlist, &(&1.id == id))
 
   @doc "Whether iterative search has converged (no unqueried nodes remain)."
   @spec converged?([shortlist_entry()]) :: boolean()
   def converged?(shortlist), do: not Enum.any?(shortlist, &(not &1.queried?))
 
   @doc """
-  Merge the current shortlist with the closest routing-table nodes for `target`.
+  Add the closest routing-table nodes for `target` to the current shortlist.
 
-  Preserves `queried?` flags for ids already in the shortlist so iterative search
-  does not re-query nodes after bootstrap fills the table (BEP 5 § peer lookup).
+  Keeps the entries the lookup already has, including nodes learned from replies
+  that the table did not admit, and picks up nodes that bootstrap has added since
+  (BEP 5 § peer lookup).
   """
-  @spec refresh_shortlist(RoutingTable.t() | DHT.RoutingTables.t(), target(), [shortlist_entry()]) ::
-          [shortlist_entry()]
-  def refresh_shortlist(%{v4: _, v6: _} = tables, target, shortlist) do
-    queried_flags = Map.new(shortlist, &{&1.id, &1.queried?})
-
+  @spec refresh_shortlist(
+          RoutingTable.t() | DHT.RoutingTables.t(),
+          target(),
+          [shortlist_entry()],
+          MapSet.t()
+        ) :: [shortlist_entry()]
+  def refresh_shortlist(tables, target, shortlist, excluded \\ MapSet.new()) do
     tables
     |> initial_shortlist(target)
-    |> Enum.map(fn entry ->
-      %{entry | queried?: Map.get(queried_flags, entry.id, false)}
-    end)
-  end
-
-  def refresh_shortlist(table, target, shortlist) do
-    queried_flags = Map.new(shortlist, &{&1.id, &1.queried?})
-
-    table
-    |> initial_shortlist(target)
-    |> Enum.map(fn entry ->
-      %{entry | queried?: Map.get(queried_flags, entry.id, false)}
-    end)
+    |> Enum.reject(&MapSet.member?(excluded, &1.id))
+    |> closest_entries(shortlist, target)
   end
 
   @doc "Whether any shortlist entry is closer than all previously queried nodes."
@@ -127,8 +129,18 @@ defmodule DHT.Lookup do
     end)
   end
 
-  @spec node_id(Compact.contact() | RoutingTable.entry()) :: RoutingTable.node_id()
-  defp node_id(%{id: id}), do: id
+  @spec closest_entries([shortlist_entry()], [shortlist_entry()], target()) ::
+          [shortlist_entry()]
+  defp closest_entries(candidates, shortlist, target) do
+    (shortlist ++ candidates)
+    |> Enum.uniq_by(& &1.id)
+    |> Enum.sort_by(&RoutingTable.distance(&1.id, target))
+    |> Enum.take(@k)
+  end
+
+  @spec new_entry(Compact.contact() | RoutingTable.entry()) :: shortlist_entry()
+  defp new_entry(%{id: id, ip: ip, port: port}),
+    do: %{id: id, ip: ip, port: port, queried?: false}
 
   @spec farthest_queried_distance([RoutingTable.node_id()], target()) :: non_neg_integer() | nil
   defp farthest_queried_distance([], _target), do: nil
