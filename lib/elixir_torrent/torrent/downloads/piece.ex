@@ -15,7 +15,7 @@ defmodule Torrent.Downloads.Piece do
   @type callback :: (-> term())
   @type callback_peer_request :: (Torrent.index(), Torrent.begin(), Torrent.length() -> any())
 
-  @max_length trunc(:math.pow(2, 14))
+  @max_length ProtocolConstants.block_length()
   @compile {:inline, max_length: 0}
 
   @spec child_spec([Torrent.index()]) :: Supervisor.child_spec()

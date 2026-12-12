@@ -25,7 +25,6 @@ defmodule Tracker do
   # BEP-friendly HTTP/UDP budget at swarm target — keep-alive reuse and full BEP 15
   # retransmit ladder (15 * 2^n s, up to ~127 min) for healthy trackers.
   @timeout 5 * 60 * 1_000
-  @udp_max_backoff_attempt UDP.max_backoff_attempt()
   # Under swarm target (CGNAT peer scarcity): a single dead tier-0 host must not
   # park the parallel batch for 5 min (HTTP) or minutes of UDP backoff while
   # higher tiers sit unused — fail fast and let Announce hop tiers.
@@ -920,9 +919,9 @@ defmodule Tracker do
   @spec fetch_connection_id(port(), :inet.ip_address(), :inet.port_number(), request_opts()) ::
           {:ok, connection_id()} | Error.t()
   defp fetch_connection_id(socket, ip, port, opts) do
-    max_attempts = Keyword.get(opts, :max_udp_attempts, @udp_max_backoff_attempt)
+    max_attempts = Keyword.get(opts, :max_udp_attempts, UDP.max_backoff_attempt())
 
-    if max_attempts < @udp_max_backoff_attempt do
+    if max_attempts < UDP.max_backoff_attempt() do
       case udp_connect(socket, ip, port, opts) do
         <<_::64>> = id -> {:ok, id}
         %Error{} = error -> error
@@ -1518,7 +1517,7 @@ defmodule Tracker do
   def udp_connect(socket, ip, port, opts \\ []) do
     transaction_id = generate_transaction_id()
     packet = UDP.encode_connect(transaction_id)
-    max_attempts = Keyword.get(opts, :max_udp_attempts, @udp_max_backoff_attempt)
+    max_attempts = Keyword.get(opts, :max_udp_attempts, UDP.max_backoff_attempt())
 
     do_udp_request(socket, ip, port, packet, transaction_id,
       expected: :connect,
@@ -1561,7 +1560,7 @@ defmodule Tracker do
   defp do_udp_scrape(socket, ip, port, connection_id, hashes, opts) do
     transaction_id = generate_transaction_id()
     packet = UDP.encode_scrape(connection_id, transaction_id, hashes)
-    max_attempts = Keyword.get(opts, :max_udp_attempts, @udp_max_backoff_attempt)
+    max_attempts = Keyword.get(opts, :max_udp_attempts, UDP.max_backoff_attempt())
 
     case do_udp_request(socket, ip, port, packet, transaction_id,
            expected: :scrape,
@@ -1603,7 +1602,7 @@ defmodule Tracker do
     packet =
       encode_udp_announce(connection_id, transaction_id, hash, announce_stats, family, opts)
 
-    max_attempts = Keyword.get(opts, :max_udp_attempts, @udp_max_backoff_attempt)
+    max_attempts = Keyword.get(opts, :max_udp_attempts, UDP.max_backoff_attempt())
 
     request_opts =
       [
@@ -1648,7 +1647,7 @@ defmodule Tracker do
   # validity window. Before each of its retries, ask the cache again: it returns
   # the same id while valid and performs a fresh connect after expiry.
   defp maybe_put_announce_retry_packet(request_opts, ctx) do
-    if Keyword.fetch!(request_opts, :max_udp_attempts) == @udp_max_backoff_attempt do
+    if Keyword.fetch!(request_opts, :max_udp_attempts) == UDP.max_backoff_attempt() do
       retry_packet = fn -> build_announce_retry_packet(ctx) end
       Keyword.put(request_opts, :retry_packet, retry_packet)
     else
@@ -1686,7 +1685,7 @@ defmodule Tracker do
         ) :: connection_id() | Response.t() | [scrape_stats()] | Error.t()
   defp do_udp_request(socket, ip, port, packet, transaction_id, opts) do
     attempt = Keyword.fetch!(opts, :attempt)
-    max_attempts = Keyword.get(opts, :max_udp_attempts, @udp_max_backoff_attempt)
+    max_attempts = Keyword.get(opts, :max_udp_attempts, UDP.max_backoff_attempt())
 
     if attempt > max_attempts do
       %Error{reason: :timeout}
@@ -1997,7 +1996,7 @@ defmodule Tracker do
 
   @doc false
   @spec udp_exhausted?(non_neg_integer()) :: boolean()
-  def udp_exhausted?(attempt) when is_integer(attempt), do: attempt > @udp_max_backoff_attempt
+  def udp_exhausted?(attempt) when is_integer(attempt), do: attempt > UDP.max_backoff_attempt()
 
   @doc false
   @spec udp_backoff_ms_for_test(non_neg_integer()) :: pos_integer()

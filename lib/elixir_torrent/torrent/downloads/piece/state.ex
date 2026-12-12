@@ -68,7 +68,7 @@ defmodule Torrent.Downloads.Piece.State do
           malformed: non_neg_integer()
         }
 
-  @subpiece_length Piece.max_length()
+  @subpiece_length ProtocolConstants.block_length()
   # In endgame, request remaining blocks redundantly, but cap the redundancy per block.
   @endgame_window 32
   @endgame_redundancy 3

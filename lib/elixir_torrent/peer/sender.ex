@@ -13,7 +13,7 @@ defmodule Peer.Sender do
   require Logger
 
   @timeout 100_000
-  @max_length Torrent.Downloads.piece_max_length()
+  @max_length ProtocolConstants.block_length()
   # BEP 3 piece: <id=7><index::32><begin::32><block>. The largest block we ever
   # ask a peer for is @max_length (16 KiB) — that is the same source of truth the
   # inbound `request` bound-check below and Peer.Controller.valid_piece_block?/4
@@ -29,9 +29,9 @@ defmodule Peer.Sender do
   @max_hash_header_message_size 1 + Peer.HashWire.header_size()
   @max_hashes_message_size Peer.HashWire.max_hashes_message_size()
   @ut_metadata_local_id Magnet.UtMetadata.Extension.local_id()
-  @max_extended_message_size Peer.LTEP.max_message_size()
+  @max_extended_message_size ProtocolConstants.ltep_max_message_size()
   # Length includes the top-level wire id and LTEP extension id.
-  @max_ut_metadata_message_size 2 + Magnet.UtMetadata.max_message_payload_size()
+  @max_ut_metadata_message_size 2 + ProtocolConstants.ut_metadata_max_payload_size()
   # Global recv-buffer ceiling for ONE wire frame, independent of its id. Every
   # BEP 3 frame is <<len::32, id, body>> with a fully attacker-controlled `len`, so
   # the framing layer has to judge plausibility from the 4-byte prefix alone —

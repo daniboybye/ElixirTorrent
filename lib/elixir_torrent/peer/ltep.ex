@@ -10,15 +10,15 @@ defmodule Peer.LTEP do
   alias Peer.LTEP.{Handshake, Session}
 
   # BEP 10: extended messages use bittorrent wire message id 20.
-  @message_id 20
+  @message_id ProtocolConstants.ltep_message_id()
   # BEP 10: extended message id 0 is the extension handshake.
-  @handshake_id 0
+  @handshake_id ProtocolConstants.ltep_handshake_id()
 
   @default_recv_timeout 30_000
   # BEP 10 leaves extension payload sizes unspecified. Bound the generic
   # transport frame so an attacker-controlled length prefix cannot make either
   # the active peer path or a passive handshake reader retain an unbounded body.
-  @max_message_size 1_048_576
+  @max_message_size ProtocolConstants.ltep_max_message_size()
 
   @doc """
   Whether the peer set BEP 10 extension-protocol bit 20 in the reserved bytes.

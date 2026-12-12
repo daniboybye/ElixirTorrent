@@ -19,7 +19,8 @@ defmodule PeerDiscovery.Announce do
   defstruct torrent_pid: nil,
             hash: nil,
             dht_hashes: [],
-            dht_module: DHT,
+            # Set by `init/1`; a default here would be a compile-time dependency.
+            dht_module: nil,
             tiers: [],
             tier_index: 0,
             requests: %{},

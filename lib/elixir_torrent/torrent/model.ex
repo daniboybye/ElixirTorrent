@@ -25,7 +25,7 @@ defmodule Torrent.Model do
   # scarce-peer swarms (CGNAT, few v6 peers) start redundant requests earlier
   # while Piece.State still caps per-block redundancy at 3.
   @until_endgame 10
-  @stopped Torrent.stopped()
+  @stopped ProtocolConstants.stopped_event()
 
   @spec start_link(Torrent.t()) :: GenServer.on_start()
   def start_link(torrent),

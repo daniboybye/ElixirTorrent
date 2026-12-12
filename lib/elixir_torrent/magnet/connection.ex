@@ -12,9 +12,8 @@ defmodule Magnet.Connection do
   @connect_timeout 8_000
   @utp_connect_timeout_ms 10_000
   @recv_timeout 60_000
-  @reserved Magnet.Peer.reserved()
-  @ltep_message_id Peer.LTEP.message_id()
-  @ltep_handshake_id Peer.LTEP.handshake_id()
+  @ltep_message_id ProtocolConstants.ltep_message_id()
+  @ltep_handshake_id ProtocolConstants.ltep_handshake_id()
   # BEP 3 wire ids come from Peer.Const, the same source Peer.Sender uses, so the
   # magnet path can never disagree with the real peer wire protocol. We take the
   # integer view (not `use Peer.Const`'s on-wire `<<0>>` bytes) because
@@ -605,7 +604,7 @@ defmodule Magnet.Connection do
 
   @spec outbound_handshake(Torrent.hash()) :: iodata()
   defp outbound_handshake(hash) do
-    [@pstrlen, @pstr, @reserved, hash, Peer.id()]
+    [@pstrlen, @pstr, Magnet.Peer.reserved(), hash, Peer.id()]
   end
 
   @spec recv_handshake(Peer.Transport.socket(), Torrent.hash()) ::
