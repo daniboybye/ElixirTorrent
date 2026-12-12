@@ -92,6 +92,10 @@ defmodule Peer.Controller do
   @spec has_index?(Peer.key(), Torrent.index()) :: boolean()
   def has_index?(key, index), do: GenServer.call(via(key), {:has_index?, index})
 
+  @doc false
+  @spec idle_bitfield(Peer.key(), [Torrent.index()]) :: {:ok, binary() | :all} | :busy
+  def idle_bitfield(key, active), do: GenServer.call(via(key), {:idle_bitfield, active}, 1_000)
+
   @spec download_piece(Peer.key()) :: Torrent.index() | nil
   def download_piece(key) do
     GenServer.call(via(key), :download_piece)
@@ -543,6 +547,9 @@ defmodule Peer.Controller do
 
   def handle_call({:has_index?, index}, _, state),
     do: {:reply, State.has_index?(state, index), state}
+
+  def handle_call({:idle_bitfield, active}, _, state),
+    do: {:reply, State.idle_bitfield(state, active), state}
 
   def handle_call(:download_piece, _, state) do
     piece =
