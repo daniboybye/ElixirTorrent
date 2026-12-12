@@ -1279,14 +1279,50 @@ defmodule Tracker do
   # A gzip stream starts with the magic bytes 0x1F 0x8B, which can never begin
   # a bencoded value (those start with `d`, `l`, `i` or a digit), so the magic
   # alone is an unambiguous signal and no header parsing is needed.
+  #
+  # The tracker is not trusted and DEFLATE expands up to about 1000:1, so the
+  # output is inflated in chunks and capped: a few KB on the wire must not turn
+  # into gigabytes of heap. A real announce or scrape reply is a few KB. A body
+  # over the cap, or a corrupt one, is left as it came and fails to decode.
+  @max_gunzipped_bytes 4 * 1024 * 1024
+  @gzip_window_bits 31
+
   @spec maybe_gunzip(binary()) :: binary()
   defp maybe_gunzip(<<0x1F, 0x8B, _rest::binary>> = body) do
-    :zlib.gunzip(body)
-  catch
-    _kind, _reason -> body
+    z = :zlib.open()
+
+    try do
+      :ok = :zlib.inflateInit(z, @gzip_window_bits)
+
+      case inflate_capped(z, :zlib.safeInflate(z, body), [], 0) do
+        {:ok, plain} ->
+          # Raises on a truncated stream.
+          :ok = :zlib.inflateEnd(z)
+          plain
+
+        :too_large ->
+          body
+      end
+    catch
+      _kind, _reason -> body
+    after
+      :zlib.close(z)
+    end
   end
 
   defp maybe_gunzip(body), do: body
+
+  @spec inflate_capped(:zlib.zstream(), {:continue | :finished, iodata()}, iodata(), integer()) ::
+          {:ok, binary()} | :too_large
+  defp inflate_capped(z, {status, chunk}, acc, size) do
+    size = size + IO.iodata_length(chunk)
+
+    cond do
+      size > @max_gunzipped_bytes -> :too_large
+      status == :finished -> {:ok, IO.iodata_to_binary([acc, chunk])}
+      true -> inflate_capped(z, :zlib.safeInflate(z, []), [acc, chunk], size)
+    end
+  end
 
   @spec header_value(list(), binary()) :: binary() | nil
   defp header_value(headers, key) do

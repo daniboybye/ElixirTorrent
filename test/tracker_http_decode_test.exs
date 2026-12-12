@@ -729,6 +729,17 @@ defmodule TrackerHTTPDecodeTest do
                announce_loopback(port)
     end
 
+    test "a gzip body that inflates past the cap is rejected" do
+      body =
+        %{"interval" => 90, "peers" => <<>>, "padding" => :binary.copy("a", 5 * 1024 * 1024)}
+        |> Bento.encode!()
+        |> :zlib.gzip()
+
+      {port, _pid} = start_http_tracker(fn _req -> {200, body} end)
+
+      assert %Error{reason: :non_bencoded_response} = announce_loopback(port)
+    end
+
     test "a bencoded value that is not a dictionary carries evidence" do
       for {body, kind} <- [{"i5e", "an integer"}, {"le", "a list"}, {"3:abc", "a string"}] do
         {port, _pid} = start_http_tracker(fn _req -> {200, body} end)
