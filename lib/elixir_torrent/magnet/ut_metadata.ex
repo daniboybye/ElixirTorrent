@@ -16,12 +16,7 @@ defmodule Magnet.UtMetadata do
           optional(:metadata_size) => pos_integer() | nil
         }
 
-  @block_size 16_384
-  # The bencoded data header is normally under 100 bytes. Keep a small bounded
-  # allowance for key ordering / integer widths while rejecting a declared
-  # ut_metadata frame before Peer.Sender buffers an attacker-sized body.
-  @max_header_size 1_024
-
+  @block_size ProtocolConstants.block_length()
   @doc """
   Fixed metadata block size from BEP 9 (16384 bytes).
   """
@@ -30,7 +25,7 @@ defmodule Magnet.UtMetadata do
 
   @doc false
   @spec max_message_payload_size() :: pos_integer()
-  def max_message_payload_size, do: @block_size + @max_header_size
+  def max_message_payload_size, do: ProtocolConstants.ut_metadata_max_payload_size()
 
   @doc """
   Number of metadata pieces for a given total metadata byte size.

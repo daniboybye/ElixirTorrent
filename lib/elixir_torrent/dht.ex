@@ -33,7 +33,6 @@ defmodule DHT do
 
   require Logger
 
-  @version Config.version_string()
   @token_rotate_ms 5 * 60 * 1_000
   @refresh_ms 15 * 60 * 1_000
   @persist_ms 5 * 60 * 1_000
@@ -443,7 +442,7 @@ defmodule DHT do
 
   @spec reply_ping(t(), :inet.ip_address(), :inet.port_number(), binary()) :: t()
   defp reply_ping(state, ip, port, tid) do
-    response = %{transaction_id: tid, node_id: state.node_id, version: @version}
+    response = %{transaction_id: tid, node_id: state.node_id, version: Config.version_string()}
     send_response(state, ip, port, response)
     state
   end
@@ -470,7 +469,7 @@ defmodule DHT do
         %{
           transaction_id: tid,
           node_id: state.node_id,
-          version: @version
+          version: Config.version_string()
         },
         node_fields
       )
@@ -509,7 +508,7 @@ defmodule DHT do
         %{
           transaction_id: tid,
           node_id: state.node_id,
-          version: @version
+          version: Config.version_string()
         }
         |> maybe_put_token(token)
         |> Map.merge(node_fields)
@@ -523,7 +522,7 @@ defmodule DHT do
           transaction_id: tid,
           node_id: state.node_id,
           values: values,
-          version: @version
+          version: Config.version_string()
         }
         |> maybe_put_token(token)
       end
@@ -576,7 +575,7 @@ defmodule DHT do
         response = %{
           transaction_id: query.transaction_id,
           node_id: state.node_id,
-          version: @version
+          version: Config.version_string()
         }
 
         send_response(state, ip, port, response)
@@ -699,7 +698,7 @@ defmodule DHT do
 
   @spec build_query(atom(), binary(), RoutingTable.node_id(), keyword()) :: KRPC.query()
   defp build_query(:ping, tid, node_id, _),
-    do: %{method: :ping, transaction_id: tid, node_id: node_id, version: @version}
+    do: %{method: :ping, transaction_id: tid, node_id: node_id, version: Config.version_string()}
 
   defp build_query(:find_node, tid, node_id, args) do
     query = %{
@@ -707,7 +706,7 @@ defmodule DHT do
       transaction_id: tid,
       node_id: node_id,
       target: Keyword.fetch!(args, :target),
-      version: @version
+      version: Config.version_string()
     }
 
     maybe_put_query_want(query, args)
@@ -719,7 +718,7 @@ defmodule DHT do
       transaction_id: tid,
       node_id: node_id,
       info_hash: Keyword.fetch!(args, :info_hash),
-      version: @version
+      version: Config.version_string()
     }
 
     maybe_put_query_want(query, args)
@@ -734,7 +733,7 @@ defmodule DHT do
       port: Keyword.fetch!(args, :port),
       token: Keyword.fetch!(args, :token),
       implied_port: Keyword.get(args, :implied_port, 0),
-      version: @version
+      version: Config.version_string()
     }
 
   @spec ping_node(t(), Compact.contact()) :: t()

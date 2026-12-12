@@ -33,7 +33,7 @@ defmodule Torrent do
   @empty 0
   @completed 1
   @started 2
-  @stopped 3
+  @stopped ProtocolConstants.stopped_event()
 
   @enforce_keys [:hash, :metadata, :left, :last_index, :last_piece_length]
   defstruct [

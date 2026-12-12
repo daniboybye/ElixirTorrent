@@ -18,7 +18,6 @@ defmodule PeerDiscovery.ConnectionIds do
   require Logger
 
   # BEP 15 § UDP connections — connection_id valid for one minute on the client.
-  @cache_lifetime_ms Tracker.UDP.connection_id_lifetime_ms()
   @request_timeout_ms 45_000
   @call_timeout_ms @request_timeout_ms + 5_000
   @retry_after_timeout_sec 60
@@ -159,7 +158,7 @@ defmodule PeerDiscovery.ConnectionIds do
 
       {{key, timer_ref}, state} ->
         Process.cancel_timer(timer_ref)
-        Process.send_after(self(), {:timeout, key}, @cache_lifetime_ms)
+        Process.send_after(self(), {:timeout, key}, Tracker.UDP.connection_id_lifetime_ms())
 
         state =
           update_in(state, [Access.key!(:ids), key], fn list ->
