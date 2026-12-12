@@ -13,6 +13,9 @@
 
 ### Fixed
 
+- Removing or stopping a torrent no longer stops tracker announces for the other
+  torrents. Its announce process was restarted although it had finished, and
+  after three restarts the supervisor shared by all of them gave up.
 - Magnet metadata fetches no longer lose connection slots. Waiting for a free
   slot has no 30 s deadline any more, so with several magnets pending a fetch
   round queues instead of crashing. Slots are also returned when a round is
