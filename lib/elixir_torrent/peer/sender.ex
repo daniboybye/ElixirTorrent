@@ -263,7 +263,7 @@ defmodule Peer.Sender do
   def handle_call({:socket_recv, len, timeout}, _, %__MODULE__{active: false} = state) do
     case recv_inactive(state, len, timeout) do
       {:ok, data, new_state} ->
-        {:reply, {:ok, data}, release_utp_if_buffer_empty(new_state), @timeout}
+        {:reply, {:ok, data}, release_utp_consumed(new_state), @timeout}
 
       {:error, _} = error ->
         {:reply, error, state, @timeout}
@@ -480,7 +480,7 @@ defmodule Peer.Sender do
         end
 
       :incomplete ->
-        state = track_frame_stall(release_utp_if_buffer_empty(state))
+        state = track_frame_stall(release_utp_consumed(state))
         {:noreply, state, @timeout}
 
       :protocol_error ->
@@ -540,13 +540,17 @@ defmodule Peer.Sender do
   defp hold_active_utp(state, data),
     do: %{state | utp_held_bytes: state.utp_held_bytes + byte_size(data)}
 
-  defp release_utp_if_buffer_empty(%{buffer: <<>>, utp_held_bytes: held} = state)
-       when held > 0 do
-    UTP.Connection.active_recv_consumed(utp_socket(state.socket), held)
-    %{state | utp_held_bytes: 0}
+  # Everything taken from uTP that is no longer in `buffer` has been consumed, so
+  # its share of the receive window goes back. Waiting for an empty buffer instead
+  # closes the window on a continuous download, where a partial frame is almost
+  # always left over (BEP 29 `wnd_size`).
+  defp release_utp_consumed(%{buffer: buffer, utp_held_bytes: held} = state)
+       when held > byte_size(buffer) do
+    UTP.Connection.active_recv_consumed(utp_socket(state.socket), held - byte_size(buffer))
+    %{state | utp_held_bytes: byte_size(buffer)}
   end
 
-  defp release_utp_if_buffer_empty(state), do: state
+  defp release_utp_consumed(state), do: state
 
   defp utp_socket({:mse, inner, _ciphers}), do: utp_socket(inner)
   defp utp_socket({:utp, _} = socket), do: socket

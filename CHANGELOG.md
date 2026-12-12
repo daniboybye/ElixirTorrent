@@ -13,6 +13,8 @@
 
 ### Fixed
 
+- uTP downloads no longer stall after a few blocks: the receive window is returned
+  as frames are parsed, not only when the input buffer happens to be empty.
 - Removing or stopping a torrent no longer stops tracker announces for the other
   torrents. Its announce process was restarted although it had finished, and
   after three restarts the supervisor shared by all of them gave up.
