@@ -41,6 +41,8 @@ defmodule DHT do
   @bootstrap_lookup_wait_ms 500
   @min_routing_nodes 1
   @max_pending 256
+  # BEP 5 K.
+  @announce_node_count 8
   @max_announce_tokens 512
   @reannounce_interval_ms 15 * 60 * 1_000
   # Verification pings for inbound-only query sources (`DHT.Candidates`) may
@@ -305,6 +307,7 @@ defmodule DHT do
   def handle_info({:query_timeout, tid}, state) do
     {pending, state} = pop_pending(state, tid)
     state = handle_query_failure(state, pending)
+    state = drop_from_lookup(state, pending)
     state = maybe_lookup_step(state, pending)
     {:noreply, state}
   end
@@ -656,6 +659,7 @@ defmodule DHT do
       state
       |> mark_pending_bad(pending, ip)
       |> merge_discovered_nodes(nodes)
+      |> drop_from_lookup(pending)
 
     maybe_lookup_step(state, pending)
   end
@@ -759,6 +763,7 @@ defmodule DHT do
       shortlist: Lookup.initial_shortlist(state.routing_tables, state.node_id),
       peers: [],
       queried: MapSet.new(),
+      excluded: MapSet.new([state.node_id]),
       timer_ref: Process.send_after(self(), {:lookup_timeout, ref}, Config.lookup_timeout_ms())
     }
 
@@ -845,6 +850,7 @@ defmodule DHT do
       peers: [],
       announce_nodes: %{},
       queried: MapSet.new(),
+      excluded: MapSet.new([state.node_id]),
       bootstrap_waits: 0,
       timer_ref: Process.send_after(self(), {:lookup_timeout, ref}, timeout)
     }
@@ -870,6 +876,7 @@ defmodule DHT do
       peers: [],
       announce_nodes: %{},
       queried: MapSet.new(),
+      excluded: MapSet.new([state.node_id]),
       bootstrap_waits: 0,
       timer_ref: Process.send_after(self(), {:lookup_timeout, ref}, timeout)
     }
@@ -918,9 +925,14 @@ defmodule DHT do
 
   @spec continue_peer_lookup(t(), reference(), Torrent.hash(), map(), list(), [Peer.t()]) :: t()
   defp continue_peer_lookup(state, ref, hash, lookup, shortlist, peers) do
-    shortlist = Lookup.refresh_shortlist(state.routing_tables, hash, shortlist)
+    shortlist = Lookup.refresh_shortlist(state.routing_tables, hash, shortlist, excluded(lookup))
 
     cond do
+      # Every candidate has been asked but some have not replied yet: a reply may
+      # name closer nodes, so the search is not over.
+      Lookup.converged?(shortlist) and pending_for_lookup?(state, ref) ->
+        %{state | lookups: Map.put(state.lookups, ref, %{lookup | shortlist: shortlist})}
+
       peers != [] and Lookup.converged?(shortlist) ->
         finish_lookup_by_purpose(state, ref, lookup, peers)
 
@@ -958,7 +970,9 @@ defmodule DHT do
   @spec continue_bootstrap_lookup(t(), reference(), map()) :: t()
   defp continue_bootstrap_lookup(state, ref, lookup) do
     target = state.node_id
-    shortlist = Lookup.refresh_shortlist(state.routing_tables, target, lookup.shortlist)
+
+    shortlist =
+      Lookup.refresh_shortlist(state.routing_tables, target, lookup.shortlist, excluded(lookup))
 
     cond do
       Lookup.converged?(shortlist) and pending_for_lookup?(state, ref) ->
@@ -1037,14 +1051,14 @@ defmodule DHT do
   @spec query_one_lookup_node(t(), reference(), Torrent.hash(), map(), term(), MapSet.t()) ::
           {t(), MapSet.t()}
   defp query_one_lookup_node(acc, ref, hash, lookup, id, q) do
-    case RoutingTables.find_entry(acc.routing_tables, id) do
-      nil ->
-        {acc, MapSet.put(q, id)}
-
-      entry ->
+    case Enum.find(lookup.shortlist, &(&1.id == id)) do
+      %{ip: _, port: _} = entry ->
         {method, args, pending_type} = lookup_query_spec(lookup, hash)
         pending = %{type: pending_type, lookup_ref: ref, node_id: id, node: entry}
         send_lookup_query(acc, entry, method, args, pending, id, q)
+
+      _ ->
+        {acc, MapSet.put(q, id)}
     end
   end
 
@@ -1089,7 +1103,7 @@ defmodule DHT do
         state
 
       lookup ->
-        merged = Lookup.merge_nodes(lookup.shortlist, nodes, lookup.hash)
+        merged = Lookup.merge_nodes(lookup.shortlist, nodes, lookup.hash, excluded(lookup))
 
         peers =
           (lookup.peers ++ peers)
@@ -1138,6 +1152,7 @@ defmodule DHT do
 
     state =
       lookup.announce_nodes
+      |> closest_announce_nodes(Map.get(lookup, :shortlist, []))
       |> Enum.sort_by(fn {{ip, _port}, _token} -> contact_family_rank(ip) end)
       |> Enum.reduce(state, fn {{ip, port}, token}, acc ->
         node = %{id: <<0::160>>, ip: ip, port: port}
@@ -1155,6 +1170,20 @@ defmodule DHT do
 
     state = drop_lookup(state, ref)
     schedule_reannounce(state, hash, bt_port)
+  end
+
+  # BEP 5: announce to the nodes closest to the info-hash, because those are the
+  # ones later lookups ask. A lookup collects tokens from every node on the way.
+  @spec closest_announce_nodes(map(), [Lookup.shortlist_entry()]) :: [{tuple(), binary()}]
+  defp closest_announce_nodes(announce_nodes, shortlist) do
+    ranks =
+      shortlist
+      |> Enum.with_index()
+      |> Map.new(fn {entry, rank} -> {{Map.get(entry, :ip), Map.get(entry, :port)}, rank} end)
+
+    announce_nodes
+    |> Enum.sort_by(fn {addr, _token} -> Map.get(ranks, addr, @announce_node_count) end)
+    |> Enum.take(@announce_node_count)
   end
 
   @spec schedule_reannounce(t(), Torrent.hash(), :inet.port_number()) :: t()
@@ -1537,6 +1566,30 @@ defmodule DHT do
   end
 
   defp maybe_lookup_step(state, _), do: state
+
+  # A node that did not answer (or whose answer we reject) must not keep one of
+  # the lookup's closest slots.
+  @spec drop_from_lookup(t(), map() | nil) :: t()
+  defp drop_from_lookup(state, %{lookup_ref: ref, node_id: id}) do
+    case Map.get(state.lookups, ref) do
+      nil ->
+        state
+
+      lookup ->
+        updated =
+          Map.merge(lookup, %{
+            shortlist: Lookup.drop_node(lookup.shortlist, id),
+            excluded: MapSet.put(excluded(lookup), id)
+          })
+
+        %{state | lookups: Map.put(state.lookups, ref, updated)}
+    end
+  end
+
+  defp drop_from_lookup(state, _), do: state
+
+  @spec excluded(map()) :: MapSet.t()
+  defp excluded(lookup), do: Map.get(lookup, :excluded, MapSet.new())
 
   @spec pending_for_lookup?(t(), reference()) :: boolean()
   defp pending_for_lookup?(state, ref) do
