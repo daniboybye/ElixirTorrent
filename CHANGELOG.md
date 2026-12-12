@@ -8,6 +8,8 @@
   v1 and hybrid multi-file torrents, `..` in a file path (and `..` as the torrent
   name) was passed to the filesystem as it was. Every path component is now
   sanitized.
+- A gzip-compressed tracker reply is now limited to 4 MiB after decompression,
+  so a small hostile reply cannot exhaust memory.
 
 ### Fixed
 
