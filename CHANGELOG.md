@@ -13,6 +13,8 @@
 
 ### Fixed
 
+- A peer that unchokes us is no longer left idle when the pieces in progress are
+  ones it does not have.
 - uTP downloads no longer stall after a few blocks: the receive window is returned
   as frames are parsed, not only when the input buffer happens to be empty.
 - Removing or stopping a torrent no longer stops tracker announces for the other

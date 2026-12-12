@@ -8,6 +8,7 @@ defmodule Torrent.Controller do
 
   import Process, only: [send_after: 3]
 
+  alias Peer.Controller.State
   alias Torrent.{Downloads, Model, PiecesStatistic, Superseed, Swarm}
 
   require Logger
@@ -178,10 +179,29 @@ defmodule Torrent.Controller do
     unchoked = Swarm.unchoked_for_us_count(hash)
     effective_max = effective_max_parallel(unchoked)
 
-    if length(active) >= effective_max do
-      schedule_next_piece(strategy, 500)
+    cond do
+      length(active) < effective_max ->
+        pick_and_start_piece(hash, strategy, active, connected)
+
+      length(active) < @max_parallel_pieces ->
+        start_piece_for_idle_peer(hash, strategy, active)
+
+      true ->
+        schedule_next_piece(strategy, 500)
+    end
+  end
+
+  # The cap counts pieces, not who can work on them. When the active ones are
+  # pieces an unchoking peer does not have (they wait on peers that choke us),
+  # that peer would have nothing to request: start one it does have.
+  defp start_piece_for_idle_peer(hash, strategy, active) do
+    with [_ | _] = bitfields <- Swarm.idle_unchoked_bitfields(hash, active),
+         only = fn index -> Enum.any?(bitfields, &State.bitfield_has?(&1, index)) end,
+         index when is_integer(index) <-
+           PiecesStatistic.choice_piece(hash, strategy, exclude: active, only: only) do
+      start_piece_download(hash, index, strategy)
     else
-      pick_and_start_piece(hash, strategy, active, connected)
+      _ -> schedule_next_piece(strategy, 500)
     end
   end
 
@@ -268,7 +288,8 @@ defmodule Torrent.Controller do
       Model.downloaded?(hash) ->
         :noop
 
-      active_count < effective_max and connected > 0 ->
+      (active_count < effective_max or (unchoked > 0 and active_count < @max_parallel_pieces)) and
+          connected > 0 ->
         Logger.debug(
           "[reconcile_pump] hash=#{Torrent.hex_encoded_hash(hash)} active=#{active_count} max=#{effective_max} unchoked=#{unchoked} peers=#{connected} kick=next_piece"
         )
