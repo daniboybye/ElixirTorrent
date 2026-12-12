@@ -153,6 +153,66 @@ defmodule Peer.SenderInactiveRecvTest do
     end)
   end
 
+  # A continuous download rarely leaves the Sender's buffer empty: each uTP
+  # payload ends in the middle of the next frame. Bytes of the frames already
+  # parsed must be released anyway, or the advertised window closes for good.
+  test "active Sender releases parsed frames while a partial frame stays buffered" do
+    hash = :crypto.strong_rand_bytes(20)
+    id = <<6::160>>
+    key = Peer.make_key(hash, id)
+
+    {:ok, peer_udp} = :gen_udp.open(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(peer_udp)
+    {:ok, udp} = :gen_udp.open(0, [:binary, active: false])
+    recv_id = 10_883
+    peer_seq = 9000
+
+    assert {:ok, utp = {:utp, pid}} =
+             Connection.start_client(udp, {127, 0, 0, 1}, port, conn_id: recv_id)
+
+    header = %Packet{
+      type: Packet.st_state(),
+      version: 1,
+      extension: 0,
+      conn_id: recv_id,
+      timestamp: 1,
+      timestamp_difference: 0,
+      wnd_size: 65_536,
+      seq_nr: peer_seq,
+      ack_nr: 1
+    }
+
+    send(pid, {:utp_packet, header, <<>>, []})
+    assert :ok = Connection.await_connected(utp, 1_000)
+
+    assert {:ok, sender_pid} = Peer.Sender.start_link([hash, id, utp])
+
+    on_exit(fn ->
+      TestSupport.Sync.safe_stop(sender_pid, 1_000)
+      Connection.close(utp)
+      :gen_udp.close(udp)
+      :gen_udp.close(peer_udp)
+    end)
+
+    assert :ok = Peer.Transport.controlling_process(utp, sender_pid)
+    assert :ok = Peer.Sender.activate(key)
+
+    # Unknown message id 99: the Sender parses the frame and ignores it.
+    frame = <<1001::32, 99, 0::size(8000)>>
+    partial = binary_part(frame, 0, 500)
+    data_header = %{header | type: Packet.st_data(), ack_nr: 2}
+    stream = :binary.copy(frame, 3) <> partial
+
+    send(pid, {:utp_packet, data_header, stream, []})
+    TestSupport.Sync.sync(pid)
+    TestSupport.Sync.sync(sender_pid)
+
+    assert %Peer.Sender{buffer: ^partial, utp_held_bytes: 500} =
+             TestSupport.Sync.sync(sender_pid)
+
+    assert %UTP.Connection{active_recv_bytes: 500} = TestSupport.Sync.sync(pid)
+  end
+
   @tag race_group: :protocol
   test "swarm request_piece receives ut_metadata data after Sender deactivate" do
     hash = :crypto.strong_rand_bytes(20)

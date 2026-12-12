@@ -82,6 +82,49 @@ defmodule UTPRecvWindowTest do
     :gen_udp.close(udp)
   end
 
+  # A peer that saw a closed window sends nothing, so no ACK of ours would ever
+  # tell it that the reader caught up.
+  test "reopening a closed receive window is announced to the peer" do
+    {:ok, peer_udp} = :gen_udp.open(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(peer_udp)
+    {:ok, udp} = :gen_udp.open(0, [:binary, active: false])
+    recv_id = 20_003
+    peer_seq = 7000
+
+    assert {:ok, {:utp, pid}} =
+             Connection.start_client(udp, {127, 0, 0, 1}, port, conn_id: recv_id)
+
+    handshake!(pid, recv_id, peer_seq)
+    :ok = GenServer.call(pid, :activate)
+    :ok = GenServer.call(pid, {:controlling_process, self()})
+
+    {header, payload} = data_packet(recv_id, peer_seq, :binary.copy(<<1>>, 65_536))
+    send(pid, {:utp_packet, header, payload, []})
+    assert_receive {:utp, _, ^payload}
+    :sys.get_state(pid)
+    assert last_window(peer_udp) == 0
+
+    UTP.Connection.active_recv_consumed({:utp, pid}, 65_536)
+    :sys.get_state(pid)
+    assert last_window(peer_udp) == 65_536
+
+    :ok = Connection.close({:utp, pid})
+    :gen_udp.close(udp)
+    :gen_udp.close(peer_udp)
+  end
+
+  # The window advertised by the newest packet already sent to `socket`.
+  defp last_window(socket, window \\ nil) do
+    case :gen_udp.recv(socket, 0, if(window, do: 0, else: 1_000)) do
+      {:ok, {_, _, data}} ->
+        {:ok, packet, _, _} = Packet.decode(data)
+        last_window(socket, packet.wnd_size)
+
+      {:error, :timeout} ->
+        window
+    end
+  end
+
   test "OOB packets are not double-counted when later drained" do
     {:ok, udp} = :gen_udp.open(0, [:binary, active: false])
     ip = {127, 0, 0, 1}

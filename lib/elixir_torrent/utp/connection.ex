@@ -254,7 +254,13 @@ defmodule UTP.Connection do
   end
 
   def handle_cast({:active_recv_consumed, bytes}, state) do
-    {:noreply, %{state | active_recv_bytes: max(state.active_recv_bytes - bytes, 0)}}
+    consumed = %{state | active_recv_bytes: max(state.active_recv_bytes - bytes, 0)}
+
+    # The peer stops sending at a window smaller than a packet and waits for us to
+    # say that it has room again.
+    if recv_window(state) < @min_packet_payload and recv_window(consumed) >= @min_packet_payload,
+      do: {:noreply, send_state_ack(consumed)},
+      else: {:noreply, consumed}
   end
 
   @impl GenServer
@@ -581,6 +587,8 @@ defmodule UTP.Connection do
     byte_size(state.recv_buffer) + state.active_recv_bytes + oob_bytes(state)
   end
 
+  defp recv_window(state), do: max(@recv_buffer_max - recv_bytes_held(state), 0)
+
   defp oob_bytes(state) do
     Enum.reduce(state.recv_oob, 0, fn {_seq, {payload, _type}}, acc ->
       acc + byte_size(payload)
@@ -740,7 +748,7 @@ defmodule UTP.Connection do
       conn_id: packet_conn_id(state, type),
       timestamp: rem(:os.system_time(:microsecond), 0x1_0000_0000),
       timestamp_difference: state.reply_micro,
-      wnd_size: max(@recv_buffer_max - recv_bytes_held(state), 0),
+      wnd_size: recv_window(state),
       seq_nr: seq,
       ack_nr: state.ack_nr,
       extensions: extensions
