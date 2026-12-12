@@ -53,4 +53,38 @@ defmodule Torrent.PathLayoutTest do
     assert PathLayout.sanitize_name("foo/bar\\baz") == "foo_bar_baz"
     assert PathLayout.sanitize_name("") == "download"
   end
+
+  test "dot segments in a v1 file path cannot leave the download root" do
+    info = %{
+      "name" => "x",
+      "files" => [
+        %{"length" => 1, "path" => ["a", "..", "..", "..", "escaped"]},
+        %{"length" => 1, "path" => ["a", "../../b", "."]}
+      ]
+    }
+
+    assert PathLayout.disk_paths(info, "/downloads/root") == [
+             "/downloads/root/a/_/_/_/escaped",
+             "/downloads/root/a/.._.._b/_"
+           ]
+  end
+
+  test "dot segments as the torrent name cannot leave the download root" do
+    single = %{"length" => 1, "name" => ".."}
+    wrapped = %{@multi_info | "name" => ".."}
+
+    assert PathLayout.disk_paths(single, "/downloads") == ["/downloads/_"]
+
+    assert PathLayout.disk_paths(wrapped, "/downloads") == [
+             "/downloads/_/track1.mp3",
+             "/downloads/_/track2.mp3"
+           ]
+  end
+
+  test "empty path components are dropped" do
+    info = %{"name" => "x", "files" => [%{"length" => 1, "path" => ["dir", "", "a.bin"]}]}
+
+    assert PathLayout.disk_paths(info, "/downloads") == ["/downloads/dir/a.bin"]
+    assert PathLayout.relative_path(info, [""]) == "download"
+  end
 end
