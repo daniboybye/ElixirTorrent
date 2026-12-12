@@ -34,6 +34,7 @@ defmodule Torrent.PiecesStatistic do
 
   def choice_piece(hash, :random, opts) do
     exclude = MapSet.new(Keyword.get(opts, :exclude, []))
+    only = Keyword.get(opts, :only, fn _ -> true end)
 
     indices =
       table_ref(hash)
@@ -44,7 +45,7 @@ defmodule Torrent.PiecesStatistic do
             {:orelse, {:"=:=", :"$2", nil}, {:"=:=", :"$2", :allowed_fast}}}
          ], [:"$0"]}
       ])
-      |> Enum.reject(&MapSet.member?(exclude, &1))
+      |> Enum.filter(&(not MapSet.member?(exclude, &1) and only.(&1)))
 
     case indices do
       [] -> nil
@@ -55,7 +56,13 @@ defmodule Torrent.PiecesStatistic do
   def choice_piece(hash, :rare, opts) do
     exclude = MapSet.new(Keyword.get(opts, :exclude, []))
 
-    case :ets.foldl(&choice_rare/2, nil, table_ref(hash)) do
+    only = Keyword.get(opts, :only, fn _ -> true end)
+
+    fold = fn {index, _, _} = row, acc ->
+      if only.(index), do: choice_rare(row, acc), else: acc
+    end
+
+    case :ets.foldl(fold, nil, table_ref(hash)) do
       nil ->
         nil
 

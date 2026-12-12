@@ -328,17 +328,22 @@ defmodule Peer.Controller.State do
   def reset_rank(%__MODULE__{} = state), do: %__MODULE__{state | rank: 0}
 
   @spec has_index?(t(), Torrent.index()) :: boolean()
-  def has_index?(%__MODULE__{bitfield: :all}, _index), do: true
+  def has_index?(%__MODULE__{bitfield: bitfield}, index), do: bitfield_has?(bitfield, index)
 
-  def has_index?(state, index) do
-    case state.bitfield do
-      <<_::bits-size(^index), 1::1, _::bits>> ->
-        true
+  @spec bitfield_has?(binary() | :all | :none | nil, Torrent.index()) :: boolean()
+  def bitfield_has?(:all, _index), do: true
 
-      _ ->
-        false
-    end
+  def bitfield_has?(bitfield, index),
+    do: match?(<<_::bits-size(^index), 1::1, _::bits>>, bitfield)
+
+  @doc "The peer's bitfield, if it unchokes us and has none of the `active` pieces."
+  @spec idle_bitfield(t(), [Torrent.index()]) :: {:ok, binary() | :all} | :busy
+  def idle_bitfield(%__MODULE__{choke_me: false, bitfield: bitfield} = state, active)
+      when is_binary(bitfield) or bitfield == :all do
+    if Enum.any?(active, &has_index?(state, &1)), do: :busy, else: {:ok, bitfield}
   end
+
+  def idle_bitfield(_state, _active), do: :busy
 
   @spec have(t(), Torrent.index()) :: t()
   def have(state, index) do

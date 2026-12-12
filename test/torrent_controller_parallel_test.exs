@@ -80,6 +80,38 @@ defmodule TorrentControllerParallelTest do
     end
   end
 
+  # The cap is sized for one unchoking peer, but the pieces filling it are ones
+  # that peer does not have: it would sit idle until a choking peer relents.
+  test "starts a piece for an unchoking peer that has none of the active ones" do
+    hash = :crypto.strong_rand_bytes(20)
+    torrent = sample_torrent(hash)
+
+    {:ok, model_pid} = Torrent.Model.start_link(torrent)
+    :ok = PiecesStatistic.init(torrent)
+    :ok = PiecesStatistic.inc_all(hash, torrent.last_index)
+    start_swarm(hash)
+    start_downloads(hash)
+
+    # The unchoking peer has only pieces 8..11.
+    add_mock_peers(hash, [
+      [id: <<1::160>>, choke_me: false, bitfield: <<0, 0xF0>>],
+      [id: <<2::160>>, choke_me: true, bitfield: :all]
+    ])
+
+    Enum.each([0, 1], &Downloads.piece(hash, &1, fn -> :ok end, fn -> :ok end))
+    {:ok, controller_pid} = GenServer.start(Torrent.Controller, hash)
+    register_pump_scenario_cleanup(controller_pid, hash, model_pid)
+
+    drive_pump(controller_pid, hash, fn h ->
+      Enum.any?(Downloads.active_indices(h), &(&1 >= 8))
+    end)
+
+    # One piece for the idle peer, not one per pump tick.
+    send(controller_pid, {:next_piece, :rare})
+    TestSupport.Sync.sync(controller_pid)
+    assert length(Downloads.active_indices(hash)) == 3
+  end
+
   ## helpers -----------------------------------------------------------------
 
   defp swarm_via(hash), do: {:via, Registry, {Registry, {hash, Torrent.Swarm}}}

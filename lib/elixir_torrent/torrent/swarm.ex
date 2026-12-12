@@ -369,6 +369,27 @@ defmodule Torrent.Swarm do
     :exit, _ -> 0
   end
 
+  @doc """
+  Bitfields of the peers that unchoke us and have none of the `active` pieces.
+  """
+  @spec idle_unchoked_bitfields(Torrent.hash(), [Torrent.index()]) :: [binary() | :all]
+  def idle_unchoked_bitfields(hash, active) do
+    hash
+    |> peer_pids()
+    |> Enum.flat_map(&idle_unchoked_bitfield(&1, active))
+  end
+
+  defp idle_unchoked_bitfield(pid, active) do
+    with key when is_tuple(key) <- Peer.get_key(pid),
+         {:ok, bitfield} <- Peer.Controller.idle_bitfield(key, active) do
+      [bitfield]
+    else
+      _ -> []
+    end
+  catch
+    :exit, _ -> []
+  end
+
   @spec count(Torrent.hash()) :: non_neg_integer()
   def count(hash) do
     case GenServer.whereis(via(hash)) do
