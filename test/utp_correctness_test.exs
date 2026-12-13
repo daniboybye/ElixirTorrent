@@ -118,6 +118,60 @@ defmodule UTPCorrectnessTest do
     :gen_udp.close(peer_udp)
   end
 
+  # While the peer is sending us data, every one of its packets repeats the
+  # ack_nr. That is not a duplicate ACK, and counting it as one resent a lost
+  # request with each block until the connection gave up.
+  test "data packets repeating an ack_nr do not fast-retransmit" do
+    {pid, udp, peer_udp} = connected(31_910)
+    {seq, ack_before} = send_one(pid, peer_udp)
+
+    for offset <- 0..19 do
+      header = packet(Packet.st_data(), 31_910, Packet.seq_add(4000, offset), ack_before)
+      send(pid, {:utp_packet, header, <<offset>>, []})
+    end
+
+    assert %{unacked: %{^seq => {_, _, _, 1, _}}} = :sys.get_state(pid)
+    assert data_packets(peer_udp) == 0
+
+    :gen_udp.close(udp)
+    :gen_udp.close(peer_udp)
+  end
+
+  test "repeated duplicate ACKs resend a lost packet only once" do
+    {pid, udp, peer_udp} = connected(31_920)
+    {seq, ack_before} = send_one(pid, peer_udp)
+
+    for _ <- 1..20 do
+      send(pid, {:utp_packet, packet(Packet.st_state(), 31_920, 4000, ack_before), <<>>, []})
+    end
+
+    assert %{unacked: %{^seq => {_, _, _, 2, _}}} = :sys.get_state(pid)
+    assert data_packets(peer_udp) == 1
+
+    :gen_udp.close(udp)
+    :gen_udp.close(peer_udp)
+  end
+
+  # Sends one data packet; returns its seq and the ack_nr that does not cover it.
+  defp send_one(pid, peer_udp) do
+    :ok = GenServer.call(pid, {:send, <<1, 2, 3>>})
+    {:ok, {_, _, wire}} = :gen_udp.recv(peer_udp, 0, 1_000)
+    {:ok, %{seq_nr: seq}, _, _} = Packet.decode(wire)
+    {seq, Packet.seq_add(seq, -1)}
+  end
+
+  # Data packets already waiting on `socket`.
+  defp data_packets(socket, count \\ 0) do
+    case :gen_udp.recv(socket, 0, 0) do
+      {:ok, {_, _, wire}} ->
+        {:ok, %{type: type}, _, _} = Packet.decode(wire)
+        data_packets(socket, count + if(type == Packet.st_data(), do: 1, else: 0))
+
+      {:error, :timeout} ->
+        count
+    end
+  end
+
   defp connected(recv_id) do
     {:ok, udp} = :gen_udp.open(0, [:binary, active: false])
     {:ok, peer_udp} = :gen_udp.open(0, [:binary, active: false])
