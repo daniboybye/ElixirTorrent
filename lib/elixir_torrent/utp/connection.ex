@@ -398,16 +398,21 @@ defmodule UTP.Connection do
     # Update dup_acks BEFORE process_acks so the 3rd dup (dup_acks:=3) can
     # trigger fast-retransmit inside process_acks. The old order incremented
     # after, meaning we needed 4 duplicates to fire.
-    state =
-      if header.ack_nr == state.last_peer_ack do
-        %{state | dup_acks: state.dup_acks + 1}
-      else
-        %{state | dup_acks: 0, last_peer_ack: header.ack_nr}
-      end
+    state = count_duplicate_ack(state, header)
 
     state = process_acks(state, header, extensions)
     dispatch_inbound_type(state, header, payload)
   end
+
+  # Only a bare ACK can be a duplicate: a peer that is sending data repeats the
+  # same ack_nr in every packet until we send something new (BEP 29, libutp).
+  defp count_duplicate_ack(%{last_peer_ack: ack} = state, %{ack_nr: ack, type: @st_state}),
+    do: %{state | dup_acks: state.dup_acks + 1}
+
+  defp count_duplicate_ack(%{last_peer_ack: ack} = state, %{ack_nr: ack}), do: state
+
+  defp count_duplicate_ack(state, %{ack_nr: ack}),
+    do: %{state | dup_acks: 0, last_peer_ack: ack}
 
   defp dispatch_inbound_type(state, header, payload) do
     case header.type do
@@ -677,9 +682,12 @@ defmodule UTP.Connection do
     end
   end
 
+  # Fast retransmit sends a packet again once; the reports of its loss keep
+  # arriving for a whole round trip. A resend that is lost too is left to the
+  # timeout.
   defp retransmit_loss(state, seq) do
     case Map.get(state.unacked, seq) do
-      {type, payload, _sent_ms, _tx_count, _bytes} ->
+      {type, payload, _sent_ms, 1, _bytes} ->
         state = put_led(state, LEDBAT.on_loss(state.led))
         # transmit/5 preserves and increments tx_count when re-sending an
         # already-unacked seq, so we no longer bump it manually here (the old
@@ -687,7 +695,7 @@ defmodule UTP.Connection do
         # never fired).
         transmit(state, type, payload, seq, false)
 
-      nil ->
+      _ ->
         state
     end
   end
