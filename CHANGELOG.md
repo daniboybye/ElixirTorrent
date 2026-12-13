@@ -13,6 +13,8 @@
 
 ### Fixed
 
+- uTP connections no longer stop sending for good: a packet goes out whenever
+  nothing is in flight, and resent packets are not counted twice.
 - A peer that unchokes us is no longer left idle when the pieces in progress are
   ones it does not have.
 - uTP downloads no longer stall after a few blocks: the receive window is returned

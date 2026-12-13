@@ -69,6 +69,70 @@ defmodule UTPCorrectnessTest do
     refute led2.slow_start
   end
 
+  # ---------- Connection: the send window never deadlocks ----------
+  # LEDBAT can shrink max_window below one packet, even to zero. With nothing
+  # in flight no ACK will ever come to grow it again, so a packet must still go
+  # out (BEP 29 never stops a sender for good).
+  for window <- [0, 593] do
+    # More than the window holds, so the packet size has to follow it.
+    test "a max_window of #{window} still sends when nothing is in flight" do
+      {pid, udp, peer_udp} = connected(31_100 + unquote(window))
+
+      :sys.replace_state(pid, fn state ->
+        %{state | led: %{state.led | max_window: unquote(window)}}
+      end)
+
+      :ok = GenServer.call(pid, {:send, :binary.copy(<<7>>, 1_000)})
+
+      assert {:ok, {_, _, wire}} = :gen_udp.recv(peer_udp, 0, 1_000)
+      assert {:ok, %{type: type}, payload, _} = Packet.decode(wire)
+      assert type == Packet.st_data()
+      assert payload != <<>>
+
+      :gen_udp.close(udp)
+      :gen_udp.close(peer_udp)
+    end
+  end
+
+  test "a retransmitted packet is counted in flight only once" do
+    {pid, udp, peer_udp} = connected(31_900)
+
+    :ok = GenServer.call(pid, {:send, :binary.copy(<<7>>, 68)})
+    assert %{cur_window: 68, unacked: unacked, seq_nr: next} = :sys.get_state(pid)
+    [seq] = Map.keys(unacked)
+
+    # Make the packet look long overdue, so the next tick resends it.
+    :sys.replace_state(pid, fn state ->
+      {type, payload, _sent, count, bytes} = state.unacked[seq]
+      overdue = System.monotonic_time(:millisecond) - 60_000
+      %{state | unacked: %{seq => {type, payload, overdue, count, bytes}}}
+    end)
+
+    {:ok, _first_send} = :gen_udp.recv(peer_udp, 0, 1_000)
+    send(pid, :tick)
+    assert {:ok, {_, _, wire}} = :gen_udp.recv(peer_udp, 0, 1_000)
+    assert {:ok, %{seq_nr: ^seq}, <<_::binary-size(68)>>, _} = Packet.decode(wire)
+    assert %{cur_window: 68, seq_nr: ^next} = :sys.get_state(pid)
+
+    :gen_udp.close(udp)
+    :gen_udp.close(peer_udp)
+  end
+
+  defp connected(recv_id) do
+    {:ok, udp} = :gen_udp.open(0, [:binary, active: false])
+    {:ok, peer_udp} = :gen_udp.open(0, [:binary, active: false])
+    {:ok, {_, port}} = :inet.sockname(peer_udp)
+
+    {:ok, {:utp, pid}} =
+      UTP.Connection.start_client(udp, {127, 0, 0, 1}, port, conn_id: recv_id)
+
+    {:ok, _syn} = :gen_udp.recv(peer_udp, 0, 1_000)
+    send(pid, {:utp_packet, packet(Packet.st_state(), recv_id, 4000, 1), <<>>, []})
+    :ok = UTP.Connection.await_connected({:utp, pid}, 1_000)
+    {:ok, _state_ack} = :gen_udp.recv(peer_udp, 0, 1_000)
+    {pid, udp, peer_udp}
+  end
+
   # ---------- Connection: selective-ACK + cumulative-ACK interplay ----------
   test "out-of-order receive emits the BEP 29 selective ACK bitmask" do
     {:ok, udp} = :gen_udp.open(0, [:binary, active: false])
