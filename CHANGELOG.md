@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.8.2 - 2026-12-13
+
+A security and download reliability release. A hostile torrent can no longer
+reach files outside the download folder, uTP downloads no longer stall or
+disconnect, and the DHT finds many more peers.
 
 ### Security
 
@@ -21,15 +25,18 @@
   ones it does not have.
 - uTP downloads no longer stall after a few blocks: the receive window is returned
   as frames are parsed, not only when the input buffer happens to be empty.
+- The DHT peer lookup is iterative again. It stopped about where it started and
+  found one or two peers in swarms of dozens; announces now go to the eight
+  closest nodes.
 - Removing or stopping a torrent no longer stops tracker announces for the other
   torrents. Its announce process was restarted although it had finished, and
   after three restarts the supervisor shared by all of them gave up.
-- Magnet metadata fetches no longer lose connection slots. Waiting for a free
-  slot has no 30 s deadline any more, so with several magnets pending a fetch
-  round queues instead of crashing. Slots are also returned when a round is
-  killed, and a caller that gives up is removed from the queue. Before, each of
-  these kept slots reserved for a dead process, and after a few of them no direct
-  metadata fetch could run until a restart.
+
+### Changed
+
+- Built and tested on Erlang/OTP 29.2.
+- The network dependencies are the current releases: `quic` 3.4.0, `hackney`
+  4.13.3, `h2` 0.20.0 and `webtransport` 0.5.16.
 
 ## 0.8.1 - 2026-11-28
 
