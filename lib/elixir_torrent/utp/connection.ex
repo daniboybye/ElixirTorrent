@@ -725,15 +725,19 @@ defmodule UTP.Connection do
     end
   end
 
+  # With nothing in flight one packet always goes out, however small LEDBAT has
+  # made the window: only an ACK can grow it again, and none would ever come.
+  defp can_send?(%{unacked: unacked, peer_wnd: peer_wnd}, _size) when map_size(unacked) == 0,
+    do: peer_wnd > 0
+
   defp can_send?(state, size) do
     max_wnd = min(state.led.max_window, state.peer_wnd)
     state.cur_window + size <= max_wnd and map_size(state.unacked) < 512
   end
 
-  defp effective_packet_size(%{led: %{max_window: wnd}}) when wnd <= @min_packet_payload,
-    do: @min_packet_payload
-
-  defp effective_packet_size(_), do: @max_packet_payload
+  # A packet no larger than the window, within the BEP 29 bounds.
+  defp effective_packet_size(%{led: %{max_window: wnd}}),
+    do: min(max(wnd, @min_packet_payload), @max_packet_payload)
 
   defp transmit(%{closed: true} = state, _type, _payload, _seq, _increment?), do: state
 
@@ -778,7 +782,9 @@ defmodule UTP.Connection do
 
     bytes = byte_size(payload)
     unacked = update_unacked(state, type, payload, seq, bytes)
-    cur_window = if bytes > 0, do: state.cur_window + bytes, else: state.cur_window
+    # A resend is already counted; its one ACK subtracts it once.
+    cur_window =
+      if Map.has_key?(state.unacked, seq), do: state.cur_window, else: state.cur_window + bytes
 
     seq_nr =
       if increment? do
