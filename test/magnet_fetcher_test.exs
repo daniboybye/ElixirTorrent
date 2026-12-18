@@ -175,6 +175,18 @@ defmodule Magnet.FetcherTest do
            "expected at least one ipv6 peer in the truncated round batch"
   end
 
+  test "select_peers_for_round tries the link's x.pe peers first" do
+    x_pe = %Peer{ip: {9, 9, 9, 9}, port: 6881}
+
+    v6 =
+      for n <- 1..65, do: %Peer{ip: {0x2001, 0x0DB8, 0, 0, 0, 0, 0, n}, port: 6881}
+
+    peers = Map.new([x_pe | v6], fn %Peer{ip: ip, port: port} = peer -> {{ip, port}, peer} end)
+
+    assert x_pe in Magnet.Fetcher.select_peers_for_round(peers, %{}, [x_pe])
+    refute x_pe in Magnet.Fetcher.select_peers_for_round(peers, %{})
+  end
+
   test "announce_dht_for_metadata starts DHT announce lookup when enabled" do
     hash = :crypto.strong_rand_bytes(20)
 

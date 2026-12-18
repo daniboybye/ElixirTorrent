@@ -200,7 +200,7 @@ defmodule Magnet.ConnectedMetadata do
           {:ok, Path.t(), boolean()} | {:error, term()}
   defp finalize_swarm_fetch(magnet, key, endpoint, result) do
     with {:ok, info_map, info_blob} <- result,
-         {:ok, path} <- write_torrent(magnet, info_blob) do
+         {:ok, path} <- Magnet.Fetcher.write_torrent(magnet, info_blob) do
       {:ok, path, Magnet.private?(info_map)}
     else
       {:error, reason} ->
@@ -365,14 +365,5 @@ defmodule Magnet.ConnectedMetadata do
     end
   catch
     :exit, _ -> "none"
-  end
-
-  @spec write_torrent(Magnet.t(), binary()) :: {:ok, Path.t()} | {:error, term()}
-  defp write_torrent(%Magnet{} = magnet, info_blob) when is_binary(info_blob) do
-    path = Magnet.Fetcher.torrent_path(magnet.hash)
-    File.mkdir_p!(Path.dirname(path))
-    torrent = Magnet.build_torrent!(magnet, info_blob)
-    :ok = File.write(path, torrent)
-    {:ok, path}
   end
 end

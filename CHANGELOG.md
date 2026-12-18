@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A magnet no longer loses the peers that could give it the metadata. Until the
+  metadata arrived, a peer that sent its bitfield and then a `have` message, or the
+  bitfield twice, was disconnected and banned for a protocol error.
+- The first DHT lookup after a start no longer idles for 30 seconds. The nodes found
+  by the bootstrap were marked as asked although no query was sent to them.
+- A magnet asks the peers that connect while its direct dials are still running.
+  They used to wait for the next round, minutes later.
+- A magnet tries the IPv6, DHT and other trackers' peers too, not only the first 60
+  that the first tracker returned.
+- A `wss://` tracker is skipped with one debug line. It used to raise an error on
+  every announce.
+
 ## 0.8.2 - 2026-12-13
 
 A security and download reliability release. A hostile torrent can no longer

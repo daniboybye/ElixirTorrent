@@ -388,6 +388,40 @@ defmodule Magnet.Cycle2CoverageBatchTest do
       )
     end
 
+    test "asks a swarm peer that connects while the direct dials are still running" do
+      {_, info_blob, hash} = build_info_blob!(name: "round-late-swarm")
+      magnet = %Magnet{hash: hash, trackers: [], display_name: "late-swarm"}
+      path = Magnet.Fetcher.torrent_path(hash)
+
+      Application.put_env(:elixir_torrent, :magnet_fetcher, swarm_retry_ms: 1)
+      short_connection_env!(recv_timeout_ms: 30_000)
+
+      # Accepts the connection and never answers, so the direct fetch stays busy.
+      {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      {:ok, port} = :inet.port(listen)
+      silent = %Peer{ip: {127, 0, 0, 1}, port: port}
+
+      with_metadata_peers(hash, [], fn _keys, _refs ->
+        on_exit(fn ->
+          Magnet.Bootstrap.stop(hash)
+          :gen_tcp.close(listen)
+          File.rm(path)
+        end)
+
+        round = Task.async(fn -> Magnet.Fetcher.fetch_metadata_round(magnet, [silent], []) end)
+        assert {:ok, _socket} = :gen_tcp.accept(listen, @timeout)
+
+        servers =
+          install_metadata_peer(%{}, hash, <<9::160>>, info_blob, byte_size(info_blob), [])
+
+        await_metadata_servers_ready(servers)
+
+        assert {:ok, ^path, [], false} = Task.await(round, 10_000)
+        assert File.read!(path) == Magnet.build_torrent!(magnet, info_blob)
+        assert Path.wildcard(path <> ".*.part") == []
+      end)
+    end
+
     test "propagates info_hash_mismatch from direct path after swarm is empty" do
       {info_map, info_blob, hash} = build_info_blob!(name: "1234567890")
       wrong_blob = Bento.encode!(Map.put(info_map, "name", "0987654321"))

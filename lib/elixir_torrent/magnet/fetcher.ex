@@ -6,7 +6,11 @@ defmodule Magnet.Fetcher do
 
   require Logger
 
+  # Peers tried in one round. The pool they are picked from is larger: one public
+  # tracker answers with up to 200 IPv4 endpoints, so cutting the pool itself to a
+  # round's worth left no room for the IPv6, DHT and other trackers' peers.
   @max_peers 60
+  @max_known_peers 2_000
   @max_connections 16
 
   @doc false
@@ -14,6 +18,7 @@ defmodule Magnet.Fetcher do
   def max_connections, do: @max_connections
   @connection_pool_size 6
   @metadata_peer_timeout_ms 40_000
+  @swarm_retry_ms 1_000
   @tracker_task_timeout_ms 50_000
   @tracker_max_concurrency 8
   # BEP 3 `event=stopped` goodbye is best-effort housekeeping on the tracker's side, so
@@ -227,15 +232,23 @@ defmodule Magnet.Fetcher do
           {%{peer_key() => Peer.t()}, non_neg_integer(), [String.t()]}
   def discover_and_merge_peers(%Magnet{} = magnet, stats, known_peers) when is_map(known_peers) do
     {discovered, announced_trackers} = discover_peers(magnet, stats)
-    before = map_size(known_peers)
+    peers_new = Enum.count(discovered, &(not is_map_key(known_peers, peer_key(&1))))
 
-    merged =
-      Enum.reduce(discovered, known_peers, fn %Peer{} = peer, acc ->
-        Map.put(acc, peer_key(peer), peer)
-      end)
+    {merge_known_peers(known_peers, discovered), peers_new, announced_trackers}
+  end
 
-    peers_new = max(map_size(merged) - before, 0)
-    {merged, peers_new, announced_trackers}
+  # A fetch retries for up to a day, so the pool is bounded. The peers seen in this
+  # round stay; the older ones fill what is left.
+  @spec merge_known_peers(%{peer_key() => Peer.t()}, [Peer.t()]) :: %{peer_key() => Peer.t()}
+  defp merge_known_peers(known_peers, discovered) do
+    fresh = Map.new(discovered, &{peer_key(&1), &1})
+    room = @max_known_peers - map_size(fresh)
+
+    known_peers
+    |> Map.drop(Map.keys(fresh))
+    |> Enum.take(room)
+    |> Map.new()
+    |> Map.merge(fresh)
   end
 
   @doc false
@@ -251,15 +264,23 @@ defmodule Magnet.Fetcher do
   end
 
   @doc false
-  @spec select_peers_for_round(%{peer_key() => Peer.t()}, %{peer_key() => non_neg_integer()}) ::
+  @spec select_peers_for_round(
+          %{peer_key() => Peer.t()},
+          %{peer_key() => non_neg_integer()},
           [Peer.t()]
-  def select_peers_for_round(known_peers, peer_attempts) when is_map(known_peers) do
+        ) :: [Peer.t()]
+  def select_peers_for_round(known_peers, peer_attempts, x_pe_peers \\ [])
+      when is_map(known_peers) do
+    x_pe = MapSet.new(x_pe_peers, &peer_key/1)
+
     known_peers
     |> Map.values()
     |> Enum.sort_by(fn %Peer{} = peer ->
-      # Prefer IPv6 before truncating to @max_peers — tracker floods of v4 must not
-      # crowd out the scarce v6 candidates that actually dial on this host.
-      {Map.get(peer_attempts, peer_key(peer), 0), not ipv6_peer?(peer)}
+      # The link's own x.pe peers first (BEP 9), then IPv6, before truncating to
+      # @max_peers — tracker floods of v4 must not crowd out the scarce v6
+      # candidates that actually dial on this host.
+      key = peer_key(peer)
+      {Map.get(peer_attempts, key, 0), key not in x_pe, not ipv6_peer?(peer)}
     end)
     |> Enum.take(@max_peers)
     |> shuffle()
@@ -354,7 +375,7 @@ defmodule Magnet.Fetcher do
       "[magnet_fetch] swarm_failed hash=#{hash_hex} reason=#{inspect(swarm_reason)} trying_direct"
     )
 
-    case fetch_metadata(magnet, peers, announced_trackers) do
+    case fetch_direct_and_from_swarm(magnet, peers, announced_trackers) do
       {:ok, _, _, _} = ok ->
         stop_bootstrap_and_return(magnet, ok)
 
@@ -364,6 +385,41 @@ defmodule Magnet.Fetcher do
       {:error, :metadata_unavailable} ->
         Magnet.Bootstrap.stop(magnet.hash)
         merge_metadata_unavailable_errors(swarm_reason, :metadata_unavailable)
+    end
+  end
+
+  # The direct dials can take minutes, and the swarm keeps connecting meanwhile: a
+  # peer that arrives then is asked at once, not in the next round.
+  @spec fetch_direct_and_from_swarm(Magnet.t(), [Peer.t()], [String.t()]) ::
+          {:ok, Path.t(), [String.t()], boolean()} | {:error, term()}
+  defp fetch_direct_and_from_swarm(magnet, peers, announced_trackers) do
+    sources = [
+      fn -> fetch_metadata(magnet, peers, announced_trackers) end,
+      fn -> fetch_from_swarm_until_found(magnet, announced_trackers) end
+    ]
+
+    # The first answer ends the stream, which stops the other fetch.
+    [{:ok, result}] =
+      sources
+      |> Task.async_stream(& &1.(), max_concurrency: 2, ordered: false, timeout: :infinity)
+      |> Enum.take(1)
+
+    result
+  end
+
+  @spec fetch_from_swarm_until_found(Magnet.t(), [String.t()]) ::
+          {:ok, Path.t(), [String.t()], boolean()} | {:error, :info_hash_mismatch}
+  defp fetch_from_swarm_until_found(magnet, announced_trackers) do
+    case Magnet.ConnectedMetadata.fetch(magnet, announced_trackers) do
+      {:ok, _, _, _} = ok ->
+        ok
+
+      {:error, :info_hash_mismatch} = error ->
+        error
+
+      {:error, _} ->
+        Process.sleep(fetcher_cfg(:swarm_retry_ms, @swarm_retry_ms))
+        fetch_from_swarm_until_found(magnet, announced_trackers)
     end
   end
 
@@ -581,9 +637,13 @@ defmodule Magnet.Fetcher do
 
   @spec merge_discovered_peers([Peer.t()], [Peer.t()], [Peer.t()]) :: [Peer.t()]
   defp merge_discovered_peers(x_pe_peers, tracker_peers, dht_peers_list) do
-    (x_pe_peers ++ tracker_peers ++ dht_peers_list)
+    # A tracker reply can hold any number of peers, so this is bounded too; IPv6 and
+    # DHT peers go before the IPv4 flood of the trackers.
+    {tracker_v6, tracker_v4} = Enum.split_with(tracker_peers, &ipv6_peer?/1)
+
+    (x_pe_peers ++ tracker_v6 ++ dht_peers_list ++ tracker_v4)
     |> Enum.uniq_by(&peer_key/1)
-    |> Enum.take(@max_peers)
+    |> Enum.take(@max_known_peers)
   end
 
   @spec log_peer_discovery(Magnet.t(), [Peer.t()], [Peer.t()], [Peer.t()]) :: :ok
@@ -1227,12 +1287,16 @@ defmodule Magnet.Fetcher do
     |> Enum.map(&elem(&1, 0))
   end
 
-  @spec write_torrent(Magnet.t(), binary()) :: {:ok, Path.t()} | {:error, term()}
-  defp write_torrent(%Magnet{} = magnet, info_blob) when is_binary(info_blob) do
+  # Several fetches of one magnet race and the losers are killed, so the file is
+  # moved into place whole: a loser must not leave a truncated one behind.
+  @doc false
+  @spec write_torrent(Magnet.t(), binary()) :: {:ok, Path.t()}
+  def write_torrent(%Magnet{} = magnet, info_blob) when is_binary(info_blob) do
     path = torrent_path(magnet.hash)
     File.mkdir_p!(Path.dirname(path))
-    torrent = Magnet.build_torrent!(magnet, info_blob)
-    :ok = File.write(path, torrent)
+    part = "#{path}.#{System.unique_integer([:positive])}.part"
+    File.write!(part, Magnet.build_torrent!(magnet, info_blob))
+    File.rename!(part, path)
     {:ok, path}
   end
 

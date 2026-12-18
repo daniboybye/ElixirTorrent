@@ -244,7 +244,8 @@ defmodule Magnet.Fetcher.Session do
     announced_trackers =
       (state.announced_trackers ++ announced_trackers) |> Enum.uniq()
 
-    peers = Fetcher.select_peers_for_round(known_peers, state.peer_attempts)
+    peer_attempts = Map.take(state.peer_attempts, Map.keys(known_peers))
+    peers = Fetcher.select_peers_for_round(known_peers, peer_attempts, state.magnet.x_pe_peers)
 
     Logger.debug(
       "[magnet_fetch] round=#{round} hash=#{hash_hex} peers_known=#{map_size(known_peers)} peers_new=#{peers_new} tried=#{length(peers)}"
@@ -260,7 +261,7 @@ defmodule Magnet.Fetcher.Session do
 
     notify_progress(state, progress)
 
-    peer_attempts = Fetcher.mark_peers_attempted(state.peer_attempts, peers)
+    peer_attempts = Fetcher.mark_peers_attempted(peer_attempts, peers)
 
     parent = self()
 
