@@ -117,6 +117,11 @@ defmodule Tracker do
     end
   end
 
+  # `wss://` (WebTorrent) and anything else we do not speak. "never" drops the URL
+  # for the session with one debug line, as for a tracker whose name is dead.
+  def request!(_announce, _hash, _stats, _opts),
+    do: %Error{reason: :unsupported_scheme, retry_in: "never"}
+
   @spec parse_udp_tracker_endpoint(binary()) ::
           {:ok, String.t(), :inet.port_number()} | {:error, String.t(), term()}
   defp parse_udp_tracker_endpoint(announce) do
