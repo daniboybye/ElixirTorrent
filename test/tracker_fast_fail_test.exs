@@ -28,6 +28,17 @@ defmodule TrackerFastFailTest do
     assert elapsed < 5_000
   end
 
+  test "request! drops a tracker whose scheme it does not speak instead of raising" do
+    hash = :crypto.strong_rand_bytes(20)
+    stats = [uploaded: 0, downloaded: 0, left: 16_384, event: Torrent.started()]
+
+    for announce <- ["wss://127.0.0.1:1/announce", "ws://127.0.0.1:1/announce", "garbage"] do
+      # "never" is what makes `PeerDiscovery.Announce` stop asking this URL.
+      assert %Tracker.Error{reason: :unsupported_scheme, retry_in: "never"} ==
+               Tracker.request!(announce, hash, stats)
+    end
+  end
+
   test "request! before the Torrent.Model row exists is a classified short-retry error, not nil" do
     hash = :crypto.strong_rand_bytes(20)
     refute Torrent.has_hash?(hash)
