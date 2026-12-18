@@ -192,10 +192,10 @@ defmodule Cycle3MagnetDiscoveryCoverageTest do
   # host happened to restore from disk, and the lookup converges as soon as that
   # one node answers.
   #
-  # The socket is swapped too. The DHT binds the fixed BitTorrent port with
-  # SO_REUSEPORT, so if a real ElixirTorrent instance is running on this machine
-  # the kernel hands it an arbitrary share of the datagrams sent to that port and
-  # the fake node's replies never come back. An ephemeral socket is ours alone.
+  # The socket is swapped too. The DHT binds a fixed BitTorrent port, and an older
+  # ElixirTorrent running on this machine may share it (SO_REUSEPORT): the kernel
+  # then hands it an arbitrary share of the datagrams and the fake node's replies
+  # never come back. An ephemeral socket is ours alone.
   defp seed_only_dht_node(hash, port) do
     previous = :sys.get_state(DHT)
 
