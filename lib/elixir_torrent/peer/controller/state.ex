@@ -1056,9 +1056,7 @@ defmodule Peer.Controller.State do
   end
 
   @spec handle_have(t(), Torrent.index()) :: t() | {:error, :protocol_error, t()}
-  def handle_have(%__MODULE__{bitfield: :all} = state, _) do
-    {:error, :protocol_error, state}
-  end
+  def handle_have(%__MODULE__{bitfield: :all} = state, _), do: repeated_availability(state)
 
   def handle_have(%__MODULE__{bitfield: x} = state, index) when x in [nil, :none] do
     %__MODULE__{state | bitfield: Bitfield.make(state.pieces_count)}
@@ -1092,10 +1090,22 @@ defmodule Peer.Controller.State do
     end
   end
 
+  # A peer told us twice which pieces it has. Before the metadata arrives that is no
+  # offence: `:all` is then our own reading of a bitfield or have we cannot place,
+  # clients that hold back a few pieces in the bitfield send them as have messages
+  # right after it, and some send the bitfield twice. A ban would cost the few peers
+  # that can give us the metadata.
+  @spec repeated_availability(t()) :: t() | {:error, :protocol_error, t()}
+  defp repeated_availability(state) do
+    if Magnet.Bootstrap.active?(state.hash),
+      do: state,
+      else: {:error, :protocol_error, state}
+  end
+
   @spec handle_bitfield(t(), bitfield()) :: t() | {:error, :protocol_error, t()}
   def handle_bitfield(%__MODULE__{bitfield: x} = state, _)
       when not is_nil(x),
-      do: {:error, :protocol_error, state}
+      do: repeated_availability(state)
 
   def handle_bitfield(%__MODULE__{status: :seed} = state, bitfield) do
     if Superseed.active?(state.hash) do
@@ -1131,8 +1141,9 @@ defmodule Peer.Controller.State do
         |> sync_superseed_peer_bitfield()
         |> maybe_confirm_superseed_exit()
 
-      Magnet.Bootstrap.active?(state.hash) and
-          byte_size(bitfield) > Bitfield.expected_byte_size(state.pieces_count) ->
+      # The piece count is unknown here, so no length and no spare bit is wrong: a
+      # torrent of up to 8 pieces sends one byte, as our one-piece stub expects.
+      Magnet.Bootstrap.active?(state.hash) ->
         Logger.debug(
           "[peer_availability] bootstrap_bitfield peer=#{Peer.log_id(state.id)} hash=#{Torrent.hex_encoded_hash(state.hash)} bytes=#{byte_size(bitfield)}"
         )
@@ -1461,7 +1472,7 @@ defmodule Peer.Controller.State do
 
   @spec handle_have_all(t()) :: t() | {:error, :two_seeds | :protocol_error, t()}
   def handle_have_all(%__MODULE__{bitfield: bitfield} = state) when not is_nil(bitfield),
-    do: {:error, :protocol_error, state}
+    do: repeated_availability(state)
 
   def handle_have_all(%__MODULE__{status: :seed} = state) do
     if Superseed.active?(state.hash) do

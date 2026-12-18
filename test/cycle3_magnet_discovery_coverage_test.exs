@@ -81,6 +81,52 @@ defmodule Cycle3MagnetDiscoveryCoverageTest do
     assert Map.values(peers) == [%Peer{ip: {192, 0, 2, 9}, port: 6881}]
   end
 
+  test "a tracker's flood of IPv4 peers does not push its IPv6 peers out of the round" do
+    v6 = %Peer{ip: {0x2001, 0xDB8, 0, 0, 0, 0, 0, 9}, port: 6881}
+    v4 = for host <- 1..200, into: <<>>, do: <<198, 51, 100, host, 6881::16>>
+    v6_compact = <<0x2001::16, 0xDB8::16, 0::80, 9::16, 6881::16>>
+
+    port =
+      start_http_tracker(
+        Bento.encode!(%{"interval" => 1800, "peers" => v4, "peers6" => v6_compact})
+      )
+
+    magnet = %Magnet{
+      hash: :crypto.strong_rand_bytes(20),
+      trackers: ["http://127.0.0.1:#{port}/announce"],
+      display_name: "flood"
+    }
+
+    assert {known, 201, _trackers} = Magnet.Fetcher.discover_and_merge_peers(magnet, [], %{})
+
+    round = Magnet.Fetcher.select_peers_for_round(known, %{})
+    assert length(round) == 60
+    assert v6 in round
+
+    # The next round moves on to peers that have not been tried yet.
+    attempts = Magnet.Fetcher.mark_peers_attempted(%{}, round)
+    next_round = Magnet.Fetcher.select_peers_for_round(known, attempts)
+    assert length(next_round) == 60
+    assert MapSet.disjoint?(MapSet.new(round), MapSet.new(next_round))
+  end
+
+  test "the pool of known peers stays bounded and keeps the latest ones" do
+    fresh = %Peer{ip: {198, 51, 100, 3}, port: 51_413}
+
+    known =
+      for port <- 1..2_000, into: %{} do
+        {{{203, 0, 113, 1}, port}, %Peer{ip: {203, 0, 113, 1}, port: port}}
+      end
+
+    hash = :crypto.strong_rand_bytes(20)
+    seed_only_dht_node(hash, start_fake_dht_node(hash, nil))
+    magnet = %Magnet{hash: hash, trackers: [], x_pe_peers: [fresh], display_name: "bounded"}
+
+    assert {merged, 1, []} = Magnet.Fetcher.discover_and_merge_peers(magnet, [], known)
+    assert map_size(merged) == 2_000
+    assert fresh in Map.values(merged)
+  end
+
   test "x.pe endpoints from the magnet itself are merged with what discovery found" do
     hash = :crypto.strong_rand_bytes(20)
     seed_only_dht_node(hash, start_fake_dht_node(hash, nil))
@@ -146,10 +192,10 @@ defmodule Cycle3MagnetDiscoveryCoverageTest do
   # host happened to restore from disk, and the lookup converges as soon as that
   # one node answers.
   #
-  # The socket is swapped too. The DHT binds the fixed BitTorrent port with
-  # SO_REUSEPORT, so if a real ElixirTorrent instance is running on this machine
-  # the kernel hands it an arbitrary share of the datagrams sent to that port and
-  # the fake node's replies never come back. An ephemeral socket is ours alone.
+  # The socket is swapped too. The DHT binds a fixed BitTorrent port, and an older
+  # ElixirTorrent running on this machine may share it (SO_REUSEPORT): the kernel
+  # then hands it an arbitrary share of the datagrams and the fake node's replies
+  # never come back. An ephemeral socket is ours alone.
   defp seed_only_dht_node(hash, port) do
     previous = :sys.get_state(DHT)
 

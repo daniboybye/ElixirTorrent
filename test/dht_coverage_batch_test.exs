@@ -69,6 +69,34 @@ defmodule DHT.CoverageBatchTest do
     end
   end
 
+  describe "init/1 port" do
+    test "two nodes on one machine do not share a port" do
+      # A task owns the sockets, so they close with it.
+      ports =
+        Task.async(fn ->
+          {:ok, first} = DHT.init([])
+          {:ok, second} = DHT.init([])
+          [first.port, second.port]
+        end)
+        |> Task.await()
+
+      assert ports == Enum.uniq(ports)
+    end
+
+    test "a configured port that another program shares is not taken" do
+      {:ok, taken} = :gen_udp.open(0, [:binary, :inet, reuseaddr: true, reuseport: true])
+      {:ok, port} = :inet.port(taken)
+      close_on_exit([taken])
+
+      dht = Application.get_env(:elixir_torrent, :dht)
+      Application.put_env(:elixir_torrent, :dht, Keyword.put(dht, :port, port))
+
+      assert capture_log(fn ->
+               assert {:stop, :eaddrinuse} = Task.await(Task.async(fn -> DHT.init([]) end))
+             end) =~ "could not bind UDP port"
+    end
+  end
+
   describe "handle_info/2 UDP ingress and errors" do
     test "malformed decode and inbound KRPC error packets leave routing state intact" do
       {server, server_ip, server_port} = udp_socket()

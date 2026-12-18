@@ -97,6 +97,37 @@ defmodule Cycle3ControllerStateCoverageTest do
       assert %State{bitfield: :all} = State.handle_have(state, 7)
     end
 
+    test "have messages after a bitfield we cannot place do not cost the peer", %{hash: hash} do
+      # What a client that holds back a few pieces sends: 1392 bytes of bitfield for a
+      # torrent we know nothing about yet, then the rest one by one.
+      state = State.handle_bitfield(base_state(hash, 1, bitfield: nil), <<0xFE, 0::11_128>>)
+
+      assert %State{bitfield: :all} = state
+      assert ^state = State.handle_have(state, 7)
+      assert ^state = State.handle_have(state, 0)
+    end
+
+    test "a second have past the unknown piece count is not an error either", %{hash: hash} do
+      state = State.handle_have(base_state(hash, 1, bitfield: nil), 7)
+
+      assert ^state = State.handle_have(state, 8)
+    end
+
+    test "a bitfield or have_all sent again is not an error either", %{hash: hash} do
+      bitfield = <<0xFF, 0::11_128>>
+      state = State.handle_bitfield(base_state(hash, 1, bitfield: nil), bitfield)
+
+      assert ^state = State.handle_bitfield(state, bitfield)
+      assert ^state = State.handle_have_all(state)
+    end
+
+    test "a one-byte bitfield of a torrent with a few pieces is accepted", %{hash: hash} do
+      # Three pieces: the same length as for our one-piece stub, with more bits set.
+      state = base_state(hash, 1, bitfield: nil)
+
+      assert %State{bitfield: :all} = State.handle_bitfield(state, <<0b11100000>>)
+    end
+
     test "reject is ignored while there is no piece worker to tell", %{hash: hash} do
       state = base_state(hash, 0)
 
@@ -111,6 +142,27 @@ defmodule Cycle3ControllerStateCoverageTest do
         assert_receive {:sent, :interested}, 2_000
         refute_received {:sent, {:request, _, _, _}}
       end)
+    end
+  end
+
+  describe "have and bitfield once the piece count is known" do
+    test "a have from a peer that has everything is still an error" do
+      state = base_state(new_hash(), 4, bitfield: :all)
+
+      assert {:error, :protocol_error, ^state} = State.handle_have(state, 2)
+    end
+
+    test "a second bitfield is still an error" do
+      state = base_state(new_hash(), 4, bitfield: full_bitfield(4))
+
+      assert {:error, :protocol_error, ^state} = State.handle_bitfield(state, full_bitfield(4))
+      assert {:error, :protocol_error, ^state} = State.handle_have_all(state)
+    end
+
+    test "a bitfield of the wrong length is still an error" do
+      state = base_state(new_hash(), 4, bitfield: nil)
+
+      assert {:error, :protocol_error, ^state} = State.handle_bitfield(state, <<0, 0>>)
     end
   end
 
