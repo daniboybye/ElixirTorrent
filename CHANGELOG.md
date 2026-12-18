@@ -13,6 +13,9 @@
   They used to wait for the next round, minutes later.
 - A magnet tries the IPv6, DHT and other trackers' peers too, not only the first 60
   that the first tracker returned.
+- Two instances on one machine no longer share one DHT port. The system split the
+  replies between them and both found fewer peers; the second one now takes the next
+  free port.
 - A `wss://` tracker is skipped with one debug line. It used to raise an error on
   every announce.
 

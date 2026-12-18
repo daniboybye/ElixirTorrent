@@ -1643,8 +1643,10 @@ defmodule DHT do
 
   @spec open_v4_socket(:inet.port_number()) :: {:ok, port()} | {:error, term()}
   defp open_v4_socket(port) do
-    opts = [:binary, :inet, active: false, reuseaddr: true, reuseport: true]
-    :gen_udp.open(port, opts)
+    # No address or port reuse: with it a second instance on this machine binds the
+    # same port, the system splits the datagrams between the two, and both lose the
+    # replies to their queries. Without it that instance takes the next free port.
+    :gen_udp.open(port, [:binary, :inet, active: false])
   end
 
   @spec open_v6_socket(:inet.port_number()) :: {:ok, port() | nil} | {:error, term()}
@@ -1659,9 +1661,7 @@ defmodule DHT do
           :inet6,
           {:ipv6_v6only, true},
           {:ip, v6_addr},
-          active: false,
-          reuseaddr: true,
-          reuseport: true
+          active: false
         ]
 
         case :gen_udp.open(port, opts) do
