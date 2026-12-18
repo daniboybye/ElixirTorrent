@@ -926,12 +926,14 @@ defmodule DHT do
   @spec continue_peer_lookup(t(), reference(), Torrent.hash(), map(), list(), [Peer.t()]) :: t()
   defp continue_peer_lookup(state, ref, hash, lookup, shortlist, peers) do
     shortlist = Lookup.refresh_shortlist(state.routing_tables, hash, shortlist, excluded(lookup))
+    # The queries read the addresses from here, so it has to hold the added nodes too.
+    lookup = %{lookup | shortlist: shortlist}
 
     cond do
       # Every candidate has been asked but some have not replied yet: a reply may
       # name closer nodes, so the search is not over.
       Lookup.converged?(shortlist) and pending_for_lookup?(state, ref) ->
-        %{state | lookups: Map.put(state.lookups, ref, %{lookup | shortlist: shortlist})}
+        %{state | lookups: Map.put(state.lookups, ref, lookup)}
 
       peers != [] and Lookup.converged?(shortlist) ->
         finish_lookup_by_purpose(state, ref, lookup, peers)
@@ -973,6 +975,8 @@ defmodule DHT do
 
     shortlist =
       Lookup.refresh_shortlist(state.routing_tables, target, lookup.shortlist, excluded(lookup))
+
+    lookup = %{lookup | shortlist: shortlist}
 
     cond do
       Lookup.converged?(shortlist) and pending_for_lookup?(state, ref) ->
@@ -1045,7 +1049,14 @@ defmodule DHT do
       |> Map.put(:peers, peers)
       |> Map.put(:queried, queried)
 
-    %{state | lookups: Map.put(state.lookups, ref, updated)}
+    state = %{state | lookups: Map.put(state.lookups, ref, updated)}
+
+    # A reply or a query timeout drives the next step. With no query out (all the
+    # pending slots are taken) there will be neither, and the lookup would idle until
+    # its timeout.
+    if pending_for_lookup?(state, ref),
+      do: state,
+      else: schedule_lookup_step(state, ref, @bootstrap_lookup_wait_ms)
   end
 
   @spec query_one_lookup_node(t(), reference(), Torrent.hash(), map(), term(), MapSet.t()) ::

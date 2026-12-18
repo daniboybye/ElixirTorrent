@@ -83,6 +83,60 @@ defmodule DHT.IterativeLookupTest do
     assert_receive {^tag, {:ok, [%Peer{ip: @peer, port: 6_889}]}}
   end
 
+  test "a lookup started before bootstrap asks the nodes that bootstrap found", context do
+    cold = %{context.state | routing_tables: RoutingTables.new(@local_id)}
+
+    {:noreply, state} =
+      DHT.handle_call({:get_peers, @info_hash, 5_000}, {self(), make_ref()}, cold)
+
+    [ref] = Map.keys(state.lookups)
+    assert state.lookups[ref].shortlist == []
+
+    # The routers answered between the call and the first step.
+    send(self(), {:lookup_step, ref})
+    state = %{state | routing_tables: context.state.routing_tables}
+    {state, queries} = step(state, ref, context.table_node, 3)
+
+    assert Enum.all?(queries, &(&1.method == :get_peers))
+    assert map_size(state.pending) == 3
+  end
+
+  test "the node's own bootstrap lookup asks the nodes the table gained", context do
+    ref = make_ref()
+
+    lookup = %{
+      ref: ref,
+      purpose: :bootstrap,
+      hash: @local_id,
+      shortlist: [],
+      peers: [],
+      queried: MapSet.new(),
+      excluded: MapSet.new([@local_id]),
+      timer_ref: make_ref()
+    }
+
+    send(self(), {:lookup_step, ref})
+    state = %{context.state | lookups: %{ref => lookup}}
+    {_state, queries} = step(state, ref, context.table_node, 3)
+
+    assert Enum.all?(queries, &(&1.method == :find_node))
+  end
+
+  test "a lookup that could not send a query tries again by itself", context do
+    # Every pending slot is taken, so no query leaves and no reply will come.
+    busy = Map.new(1..256, &{<<&1::16>>, %{type: :query, method: :ping}})
+    state = %{context.state | pending: busy}
+
+    {:noreply, state} =
+      DHT.handle_call({:get_peers, @info_hash, 5_000}, {self(), make_ref()}, state)
+
+    [ref] = Map.keys(state.lookups)
+    assert_receive {:lookup_step, ^ref}
+    {:noreply, _state} = DHT.handle_info({:lookup_step, ref}, state)
+
+    assert_receive {:lookup_step, ^ref}, 2_000
+  end
+
   test "does not finish while a queried node may still reply", context do
     tag = make_ref()
 
