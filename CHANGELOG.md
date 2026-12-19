@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.8.3 - 2026-12-19
+
+Magnet links get their metadata sooner and far more often. The engine no longer
+drops the peers that could give it, and the DHT starts searching at once.
 
 ### Fixed
 
@@ -18,6 +21,10 @@
   free port.
 - A `wss://` tracker is skipped with one debug line. It used to raise an error on
   every announce.
+
+### Changed
+
+- The HTTP client `hackney` is updated to 4.15.0.
 
 ## 0.8.2 - 2026-12-13
 
