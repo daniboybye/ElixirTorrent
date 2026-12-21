@@ -87,7 +87,7 @@ jobs:
 
       - name: Upload Sobelow results to code scanning
         if: ${{ !cancelled() }}
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: sobelow.sarif
           category: sobelow
@@ -207,7 +207,7 @@ jobs:
         run: bash scripts/export-provenance.sh "$BUNDLE"
 
       - name: Attach signed artifact to the GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           files: |
             elixir_torrent-*.tar
