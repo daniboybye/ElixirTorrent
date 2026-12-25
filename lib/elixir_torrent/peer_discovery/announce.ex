@@ -71,6 +71,8 @@ defmodule PeerDiscovery.Announce do
   @under_target_tier_fanout 4
   @announce_floor_sec 30
   @under_target_announce_sec 30
+  # Process-dictionary key of the pending `{:parallel_announce, tier}` timers.
+  @announce_timers_key {__MODULE__, :announce_timers}
   @dht_floor_sec 30
   @dht_interval_sec 300
   # BEP 5 § DHT — under acute peer pressure, re-lookup twice as often as the
@@ -463,7 +465,7 @@ defmodule PeerDiscovery.Announce do
 
     case tracker_announce_allowed?(state, now) do
       {:wait, delay_ms} ->
-        send_after(self(), {:parallel_announce, start_tier}, delay_ms)
+        arm_parallel_announce(start_tier, delay_ms)
         {:noreply, state}
 
       :ok ->
@@ -1185,12 +1187,17 @@ defmodule PeerDiscovery.Announce do
   # across all 21 trackers, while its siblings re-announced every 30 s. Now it
   # holds back that tracker only, through the same per-tracker deadline a
   # failure uses; the loop's own floor comes from `global_min_interval_sec/1`.
+  #
+  # A tracker that names no `min interval` still gets the generic floor. The
+  # loop's own floor starts only once some tracker returned peers, so without
+  # this one an empty answer let every refresh tick announce to it again.
   @spec hold_tracker_for_min_interval(%__MODULE__{}, String.t(), term()) :: %__MODULE__{}
   defp hold_tracker_for_min_interval(state, announce, min_interval)
-       when is_integer(min_interval) and min_interval > 0,
+       when is_integer(min_interval) and min_interval > @announce_floor_sec,
        do: put_tracker_retry_after(state, announce, min_interval)
 
-  defp hold_tracker_for_min_interval(state, _announce, _min_interval), do: state
+  defp hold_tracker_for_min_interval(state, announce, _min_interval),
+    do: put_tracker_retry_after(state, announce, @announce_floor_sec)
 
   # Under target, every tracker's own `min interval` is enforced per tracker (see
   # above), so the loop only keeps the generic floor. At target the loop runs on
@@ -1348,7 +1355,7 @@ defmodule PeerDiscovery.Announce do
        when map_size(batches) == 0 do
     now = System.monotonic_time(:millisecond)
 
-    if tracker_announce_allowed?(state, now) == :ok do
+    if tracker_announce_allowed?(state, now) == :ok and any_tier_announcable?(state, now) do
       send(self(), {:parallel_announce, tier_index})
     end
 
@@ -1392,7 +1399,26 @@ defmodule PeerDiscovery.Announce do
       :erlang.phash2({state.hash, tier_index, System.monotonic_time()})
       |> rem(max(div(timeout_seconds * 100, 1), 1))
 
-    send_after(self(), {:parallel_announce, tier_index}, timeout_seconds * 1_000 + jitter_ms)
+    arm_parallel_announce(tier_index, timeout_seconds * 1_000 + jitter_ms)
+  end
+
+  # At most one pending timer per tier. Each fired `:parallel_announce` arms the
+  # next one, and a refresh starts a round of its own, so without this every
+  # refresh added one more endless chain of announces. The earlier deadline wins:
+  # rearming can never push an announce back.
+  @spec arm_parallel_announce(non_neg_integer(), non_neg_integer()) :: :ok
+  defp arm_parallel_announce(tier_index, delay_ms) do
+    timers = Process.get(@announce_timers_key, %{})
+    pending = Map.get(timers, tier_index)
+    remaining = is_reference(pending) and Process.read_timer(pending)
+
+    unless is_integer(remaining) and remaining <= delay_ms do
+      if is_reference(pending), do: Process.cancel_timer(pending)
+      timer = send_after(self(), {:parallel_announce, tier_index}, delay_ms)
+      Process.put(@announce_timers_key, Map.put(timers, tier_index, timer))
+    end
+
+    :ok
   end
 
   @spec next_tier_index([list()], non_neg_integer()) :: non_neg_integer()
@@ -1455,6 +1481,10 @@ defmodule PeerDiscovery.Announce do
       :error -> false
     end
   end
+
+  @spec any_tier_announcable?(%__MODULE__{}, integer()) :: boolean()
+  defp any_tier_announcable?(%__MODULE__{tiers: tiers} = state, now_ms),
+    do: Enum.any?(tiers, &(announcable_trackers_in_tier(state, &1, now_ms) != []))
 
   @spec announcable_trackers_in_tier(%__MODULE__{}, [String.t()], non_neg_integer()) ::
           [String.t()]

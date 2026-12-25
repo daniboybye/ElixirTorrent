@@ -1095,6 +1095,65 @@ defmodule PeerDiscoveryAnnounceTest do
       refute Map.has_key?(new_state.tier_batches, 1)
     end
 
+    test "a tracker that answered with no peers is not asked again on the next refresh" do
+      hash = <<179::160>>
+      announce = "http://empty.example/announce"
+      ref = make_ref()
+
+      {:ok, model_pid} =
+        Torrent.Model.start_link(%Torrent{
+          hash: hash,
+          metadata: %{"info" => %{"name" => "empty-answer", "private" => 1}},
+          left: 0,
+          last_index: 0,
+          last_piece_length: 1_000,
+          peer_status: :seed
+        })
+
+      on_exit(fn -> safe_stop(model_pid, 5_000) end)
+
+      state =
+        base_state(
+          hash: hash,
+          tiers: [[announce]],
+          requests: %{ref => {announce, 0, 0}},
+          tier_batches: %{0 => 1},
+          peers: %{},
+          last_tracker_announce_ms: nil
+        )
+
+      before = System.monotonic_time(:millisecond)
+      response = %Response{peers: [], interval: 1_800, complete: 1, incomplete: 0}
+
+      answered =
+        Announce.dispatch_task_message(state, {ref, {Torrent.empty(), response}})
+
+      assert answered.retry_after_ms[announce] >= before + 30_000
+
+      assert {:noreply, _} = Announce.handle_cast(:maybe_refresh_peers, answered)
+      refute_receive {:parallel_announce, _}, 50
+    end
+
+    # Every fired announce arms the next one, so two timers for one tier are two
+    # endless chains.
+    test "a tier has at most one pending announce timer" do
+      peer = %Peer{ip: {203, 0, 113, 80}, port: 6_881}
+      announce = "http://tracker.example/announce"
+
+      state =
+        base_state(
+          hash: <<180::160>>,
+          tiers: [[announce]],
+          peers: %{announce => [peer]},
+          last_tracker_announce_ms: System.monotonic_time(:millisecond) - 29_900
+        )
+
+      for _ <- 1..5, do: Announce.dispatch_task_message(state, {:parallel_announce, 0})
+
+      assert_receive {:parallel_announce, 0}, 1_000
+      refute_receive {:parallel_announce, 0}, 200
+    end
+
     test "at swarm target advances only after the whole tier yields no peers" do
       hash = <<78::160>>
       empty = "http://empty.example/announce"
