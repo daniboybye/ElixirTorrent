@@ -30,6 +30,11 @@ defmodule Cycle3AcceptorNatpmpCoverageTest do
            addr: {0, 0, 0, 0, 0, 0, 0, 1},
            addr: {0xFF02, 0, 0, 0, 0, 0, 0, 1},
            addr: {0xFE80, 0, 0, 0, 1, 2, 3, 4},
+           addr: {0xFC00, 0, 0, 0, 0, 0, 0, 1},
+           addr: {0xFD7A, 0x115C, 0xA1E0, 0, 0, 0, 0, 1},
+           addr: {0xFEC0, 0, 0, 0, 0, 0, 0, 1},
+           addr: {0, 0, 0, 0, 0, 0xFFFF, 0xC000, 0x0201},
+           addr: {0, 0, 0, 0, 0, 0, 0xC000, 0x0201},
            addr: :undefined
          ]}
       ]

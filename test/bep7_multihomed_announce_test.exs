@@ -108,7 +108,6 @@ defmodule Bep7MultihomedAnnounceTest do
         {~c"eth4", [flags: [:up], addr: {0x2001, 0xDB8, 0, 0, 0, 0, 0, 4}]}
       ]
 
-      # The primary stays whatever every other subsystem advertises.
       assert %{inet: [], inet6: [^primary_ula, {0x2001, 0xDB8, 0, 0, 0, 0, 0, 4}]} =
                Acceptor.announce_sources_from(ifs, nil, primary_ula)
     end
