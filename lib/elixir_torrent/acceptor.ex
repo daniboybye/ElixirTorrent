@@ -269,11 +269,9 @@ defmodule Acceptor do
   # Pure so the rules run against a synthetic interface list. The primary
   # address leads its family whatever interface it is on (that is the address
   # every other subsystem advertises); then one address per remaining interface,
-  # in `getifaddrs` order. The primary is taken as given — a host whose only
-  # IPv6 is a ULA keeps announcing it as before — but an *additional* source
-  # must be one a public tracker can answer: a ULA, a deprecated site-local or
-  # an IPv4-mapped address is a source the tracker would record and nobody
-  # could reach.
+  # in `getifaddrs` order. An added source must be one a public tracker can
+  # answer: a ULA, a deprecated site-local or an IPv4-mapped address is a source
+  # the tracker would record and nobody could reach.
   @doc false
   @spec announce_sources_from(
           [{charlist(), keyword()}],
@@ -283,7 +281,7 @@ defmodule Acceptor do
   def announce_sources_from(ifs, primary_v4, primary_v6) do
     %{
       inet: family_sources(ifs, primary_v4, &global_ipv4?/1),
-      inet6: family_sources(ifs, primary_v6, &extra_ipv6_source?/1)
+      inet6: family_sources(ifs, primary_v6, &global_ipv6?/1)
     }
   end
 
@@ -320,21 +318,6 @@ defmodule Acceptor do
   @spec announce_interface?(list()) :: boolean()
   defp announce_interface?(flags),
     do: :up in flags and :loopback not in flags and :pointtopoint not in flags
-
-  @spec extra_ipv6_source?(:inet.ip_address()) :: boolean()
-  defp extra_ipv6_source?({s1, _s2, _s3, _s4, _s5, _s6, _s7, _s8} = ip) when is_integer(s1) do
-    case ip do
-      # fc00::/7 unique local, fec0::/10 deprecated site-local
-      _ when s1 in 0xFC00..0xFDFF -> false
-      _ when s1 in 0xFEC0..0xFEFF -> false
-      # ::ffff:0:0/96 IPv4-mapped and ::/96 IPv4-compatible
-      {0, 0, 0, 0, 0, 0xFFFF, _, _} -> false
-      {0, 0, 0, 0, 0, 0, _, _} -> false
-      _ -> global_ipv6?(ip)
-    end
-  end
-
-  defp extra_ipv6_source?(_ip), do: false
 
   @doc false
   @spec multicast_interfaces() :: multicast_interfaces()
@@ -425,6 +408,12 @@ defmodule Acceptor do
       {0, 0, 0, 0, 0, 0, 0, 1} -> false
       _ when s1 in 0xFF00..0xFFFF -> false
       _ when s1 in 0xFE80..0xFEBF -> false
+      # fc00::/7 unique local (home routers, Tailscale), fec0::/10 deprecated site-local
+      _ when s1 in 0xFC00..0xFDFF -> false
+      _ when s1 in 0xFEC0..0xFEFF -> false
+      # ::ffff:0:0/96 IPv4-mapped and ::/96 IPv4-compatible
+      {0, 0, 0, 0, 0, 0xFFFF, _, _} -> false
+      {0, 0, 0, 0, 0, 0, _, _} -> false
       _ -> true
     end
   end
