@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Quitting no longer loses verified pieces. `stop_all_and_serialize/0` writes the
+  session of every torrent first and then stops them side by side. It used to go one
+  torrent at a time and write each session only after the trackers had answered, so
+  an application killed meanwhile went back to the last 30-second checkpoint.
+- A torrent that has lost its state process no longer keeps the others from being
+  saved.
+- A unique local IPv6 address (`fc00::/7`, for example from a home router or
+  Tailscale) no longer counts as a global one. A host with no other IPv6 address
+  dialled IPv6 peers it could not reach and announced an address nobody could use.
+- The table of hole-punch attempts no longer grows for the whole session. A row is
+  dropped an hour after its last attempt.
+
 ## 0.8.3 - 2026-12-19
 
 Magnet links get their metadata sooner and far more often. The engine no longer
