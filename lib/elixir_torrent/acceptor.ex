@@ -404,16 +404,12 @@ defmodule Acceptor do
   @spec global_ipv6?(:inet.ip_address()) :: boolean()
   defp global_ipv6?({s1, _s2, _s3, _s4, _s5, _s6, _s7, _s8} = ip) when is_integer(s1) do
     case ip do
-      {0, 0, 0, 0, 0, 0, 0, 0} -> false
-      {0, 0, 0, 0, 0, 0, 0, 1} -> false
-      _ when s1 in 0xFF00..0xFFFF -> false
-      _ when s1 in 0xFE80..0xFEBF -> false
-      # fc00::/7 unique local (home routers, Tailscale), fec0::/10 deprecated site-local
-      _ when s1 in 0xFC00..0xFDFF -> false
-      _ when s1 in 0xFEC0..0xFEFF -> false
-      # ::ffff:0:0/96 IPv4-mapped and ::/96 IPv4-compatible
-      {0, 0, 0, 0, 0, 0xFFFF, _, _} -> false
+      # Unique local fc00::/7 (home routers, Tailscale), link-local fe80::/10,
+      # deprecated site-local fec0::/10 and multicast ff00::/8
+      _ when s1 in 0xFC00..0xFFFF -> false
+      # ::/96: unspecified, loopback and IPv4-compatible; ::ffff:0:0/96 IPv4-mapped
       {0, 0, 0, 0, 0, 0, _, _} -> false
+      {0, 0, 0, 0, 0, 0xFFFF, _, _} -> false
       _ -> true
     end
   end
