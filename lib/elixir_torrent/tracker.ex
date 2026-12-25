@@ -888,7 +888,7 @@ defmodule Tracker do
       "uploaded" => uploaded,
       "downloaded" => downloaded,
       "left" => left,
-      "numwant" => numwant(left),
+      "numwant" => numwant(left, event),
       "key" => Acceptor.key()
     }
     |> maybe_put_announce_param("event", Torrent.event_to_string(event))
@@ -1855,7 +1855,7 @@ defmodule Tracker do
       event: event,
       ip_field: ip_field,
       key: Acceptor.key(),
-      num_want: numwant(left),
+      num_want: numwant(left, event),
       port: Acceptor.port()
     )
   end
@@ -2007,9 +2007,17 @@ defmodule Tracker do
   @spec udp_backoff_ms_for_test(non_neg_integer()) :: pos_integer()
   def udp_backoff_ms_for_test(attempt), do: udp_backoff_ms(attempt)
 
-  defp numwant(0), do: 0
-
-  defp numwant(_), do: 200
+  # A seed needs peers too: behind NAT it can reach a leecher only by dialling it.
+  # It dials gently (see `Peer.ConnectionManager`), so the usual default is enough.
+  # A `stopped` announce has no use for peers.
+  @spec numwant(non_neg_integer(), 0..3) :: non_neg_integer()
+  defp numwant(left, event) do
+    cond do
+      event == Torrent.stopped() -> 0
+      left == 0 -> 50
+      true -> 200
+    end
+  end
 
   @spec ipv6_peer?(Peer.t()) :: boolean()
   defp ipv6_peer?(%Peer{ip: ip}), do: tuple_size(ip) == 8

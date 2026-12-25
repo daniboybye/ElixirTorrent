@@ -15,6 +15,10 @@
   dialled IPv6 peers it could not reach and announced an address nobody could use.
 - The table of hole-punch attempts no longer grows for the whole session. A row is
   dropped an hour after its last attempt.
+- A torrent that is already complete when the application starts looks for peers
+  again. It asked trackers for no peers and never dialled the ones the DHT found, so
+  after a restart a host behind NAT uploaded almost nothing. It still dials gently,
+  and now waits out the backoff of a peer that turned out to be a seed.
 
 ## 0.8.3 - 2026-12-19
 

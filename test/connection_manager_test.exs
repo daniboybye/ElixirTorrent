@@ -388,6 +388,30 @@ defmodule Peer.ConnectionManagerTest do
       assert discovery_counts(announce_pid) == {1, 1}
     end
 
+    # A torrent that is complete at start never had a dial queue, and Announce does
+    # not push peers to a seed, so the tick has to ask for the cached ones.
+    test "a seeding torrent with an empty queue asks for the cached candidates" do
+      hash = :crypto.strong_rand_bytes(20)
+
+      {:ok, model_pid} =
+        Torrent.Model.start_link(%Torrent{
+          hash: hash,
+          metadata: %{"name" => "seeding-empty-queue-test"},
+          left: 0,
+          last_index: 0,
+          last_piece_length: 1000,
+          peer_status: :seed
+        })
+
+      announce_pid = start_announce_spy(hash)
+      manager_pid = start_manager(hash)
+      on_exit(fn -> Enum.each([manager_pid, announce_pid, model_pid], &safe_stop/1) end)
+
+      tick(manager_pid)
+
+      assert discovery_counts(announce_pid) == {1, 1}
+    end
+
     test "does not escalate once connected reaches target even with dead throughput" do
       {_hash, manager_pid, announce_pid} = setup_escalation_scenario(50)
 
@@ -1017,6 +1041,40 @@ defmodule Peer.ConnectionManagerTest do
       # One batch is the cap: a second dial_now starts nothing more.
       :ok = GenServer.cast(pid, :dial_now)
       assert :sys.get_state(pid).batches == 1
+    end
+
+    # The tracker does not tell which peers are seeds. One that dropped us as such
+    # is in backoff, and a seed must wait that out instead of redialling at once.
+    test "a seeding torrent does not redial a peer that is in backoff" do
+      hash = :crypto.strong_rand_bytes(20)
+
+      {:ok, model} =
+        Torrent.Model.start_link(%Torrent{
+          hash: hash,
+          metadata: %{"name" => "seeding-backoff-test"},
+          left: 0,
+          last_index: 0,
+          last_piece_length: 1000,
+          peer_status: :seed
+        })
+
+      on_exit(fn -> TestSupport.Sync.safe_stop(model, 1_000) end)
+      pid = start_isolated_manager(hash)
+      on_exit(fn -> TestSupport.Sync.safe_stop(pid, 1_000) end)
+
+      peer = %Peer{ip: {203, 0, 113, 7}, port: 42_007}
+      :ok = Peer.DialBackoff.record(hash, peer.ip, peer.port, :churn)
+      _ = :sys.get_state(Peer.DialBackoff)
+
+      :sys.replace_state(pid, fn state ->
+        %{state | queue: DialQueue.offer(%{}, [peer], :discovery), batches: 0, dialing?: false}
+      end)
+
+      :ok = GenServer.cast(pid, :dial_now)
+      state = :sys.get_state(pid)
+
+      assert state.batches == 0
+      assert MapSet.size(state.in_flight) == 0
     end
 
     test "dial_now while already dialing does not start a second batch" do
