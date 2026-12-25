@@ -19,6 +19,9 @@
   again. It asked trackers for no peers and never dialled the ones the DHT found, so
   after a restart a host behind NAT uploaded almost nothing. It still dials gently,
   and now waits out the backoff of a peer that turned out to be a seed.
+- A tracker that answers with no peers and names no `min interval` is asked at most
+  once every 30 seconds. Every refresh used to start one more endless chain of
+  announces, which reached 3 to 4 requests per second to one tracker in 10 minutes.
 
 ## 0.8.3 - 2026-12-19
 
