@@ -367,10 +367,21 @@ defmodule Peer.ConnectionManager do
     # An endpoint stays in the queue until its dial resolves, so overlapping
     # batches would otherwise pick the same one twice.
     |> Enum.reject(
-      &(MapSet.member?(in_flight, {&1.ip, &1.port}) or (seeding? and &1.seed == true))
+      &(MapSet.member?(in_flight, {&1.ip, &1.port}) or
+          (seeding? and skip_when_seeding?(hash, &1)))
     )
     |> Handshakes.select_peers_to_dial(hash, batch)
   end
+
+  # `Handshakes.select_peers_to_dial/3` fills a small swarm's batch with endpoints
+  # that are still in backoff, because a starved download has to try everything.
+  # A seed must not: another seed drops us right after the handshake, tracker peers
+  # carry no seed flag, and the same few would be redialled on every tick.
+  @spec skip_when_seeding?(Torrent.hash(), Peer.t()) :: boolean()
+  defp skip_when_seeding?(_hash, %Peer{seed: true}), do: true
+
+  defp skip_when_seeding?(hash, %Peer{ip: ip, port: port}),
+    do: Peer.DialBackoff.blocked?(hash, ip, port)
 
   defp launch_dial_batch(state, hash, peers) do
     selected_keys = Enum.map(peers, fn p -> {p.ip, p.port} end)
@@ -460,7 +471,10 @@ defmodule Peer.ConnectionManager do
       connected >= @target_connected ->
         :ok
 
-      escalate?(hash, connected) ->
+      # Announce hands fresh tracker and DHT peers to the dialer only while the
+      # torrent downloads. A torrent that is complete when it starts never had a
+      # queue, so without asking for the cached peers it would never dial.
+      escalate?(hash, connected) or (map_size(queue) == 0 and seeding?(hash)) ->
         PeerDiscovery.Announce.request_peer_refresh(hash)
         PeerDiscovery.Announce.replenish_candidates(hash)
         :ok

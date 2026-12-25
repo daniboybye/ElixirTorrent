@@ -22,6 +22,22 @@ defmodule HTTPTrackerTest do
     end
   end
 
+  describe "BEP 3 numwant" do
+    test "a seed still asks for peers, and only a stopped announce asks for none" do
+      hash = :crypto.strong_rand_bytes(20)
+
+      numwant = fn left, event ->
+        Tracker.build_http_announce_query(hash, 0, 0, left, event)["numwant"]
+      end
+
+      assert numwant.(16_384, Torrent.started()) == 200
+      assert numwant.(0, Torrent.started()) == 50
+      assert numwant.(0, Torrent.empty()) == 50
+      assert numwant.(0, Torrent.stopped()) == 0
+      assert numwant.(16_384, Torrent.stopped()) == 0
+    end
+  end
+
   describe "BEP 3 HTTP announce events" do
     test "started, periodic, completed, and stopped announces use one-shot event keys" do
       torrent = sample_torrent()
