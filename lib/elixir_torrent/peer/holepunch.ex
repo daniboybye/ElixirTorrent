@@ -210,7 +210,8 @@ defmodule Peer.Holepunch do
 
   # Punching is only worth trying right after a target is discovered: repeated
   # failures mean the pair of NATs won't cooperate, so back off exponentially
-  # (30s, 2m, 8m) and give up for the session after @max_attempts.
+  # (30s, 2m, 8m) and give up after @max_attempts, until `Store` drops the row an
+  # hour after the last attempt.
   @spec should_attempt?(Torrent.hash(), :inet.ip_address(), :inet.port_number()) :: boolean()
   defp should_attempt?(hash, ip, port) do
     ensure_table()

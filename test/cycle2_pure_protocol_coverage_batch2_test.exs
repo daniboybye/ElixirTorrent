@@ -259,6 +259,21 @@ defmodule Cycle2PureProtocolCoverageBatch2Test do
       assert :ets.info(:elixir_torrent_holepunch_pending)
     end
 
+    test "the sweep drops only attempts older than the retention" do
+      table = :elixir_torrent_holepunch_pending
+      now = System.monotonic_time(:second)
+      stale = {@hash, {203, 0, 113, 56}, 6889}
+      cooling = {@hash, {203, 0, 113, 57}, 6890}
+      on_exit(fn -> Enum.each([stale, cooling], &:ets.delete(table, &1)) end)
+
+      :ets.insert(table, [{stale, now - 3_700, 4}, {cooling, now - 1_900, 4}])
+      send(Peer.Holepunch.Store, :sweep)
+      _ = :sys.get_state(Peer.Holepunch.Store)
+
+      assert :ets.lookup(table, stale) == []
+      assert [{^cooling, _, 4}] = :ets.lookup(table, cooling)
+    end
+
     test "maybe_request skips targets that exceeded the rendezvous attempt budget" do
       table = :elixir_torrent_holepunch_pending
       target_ip = {203, 0, 113, 55}
