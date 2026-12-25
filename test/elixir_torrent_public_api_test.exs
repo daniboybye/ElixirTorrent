@@ -111,9 +111,66 @@ defmodule ElixirTorrent.PublicApiTest do
     assert {:ok, _} = Torrent.Session.load(hash_b)
   end
 
+  # Quitting the app gives it a few seconds. The sessions used to be written one
+  # torrent at a time, each after its own `stopped` announce, so a slow tracker cost
+  # every torrent the pieces it verified since its last checkpoint.
+  test "stop_all_and_serialize saves every session before it waits for a tracker", %{
+    download_dir: download_dir
+  } do
+    hashes =
+      for {name, length} <- [{"slow-a.bin", 11}, {"slow-b.bin", 17}] do
+        {path, hash, _} = write_torrent!(name, length)
+        cleanup_torrent(hash)
+        assert {:ok, _} = ElixirTorrent.download(path, download_dir: download_dir, resume: :skip)
+        become_announce_worker(hash)
+        hash
+      end
+
+    stop = Task.async(fn -> ElixirTorrent.stop_all_and_serialize() end)
+
+    # Neither announce is answered until both have arrived.
+    calls =
+      for _ <- hashes do
+        assert_receive {:"$gen_call", from, :stopped_announce}, 5_000
+        from
+      end
+
+    for hash <- hashes, do: assert({:ok, _} = Torrent.Session.load(hash))
+
+    Enum.each(calls, &GenServer.reply(&1, :ok))
+    assert :ok = Task.await(stop, 10_000)
+    for hash <- hashes, do: refute(hash in ElixirTorrent.list())
+  end
+
+  test "stop_all_and_serialize saves the others when one torrent has lost its Model", %{
+    download_dir: download_dir
+  } do
+    {path_a, hash_a, _} = write_torrent!("dead-a.bin", 11)
+    {path_b, hash_b, _} = write_torrent!("alive-b.bin", 17)
+    cleanup_torrent(hash_a)
+    cleanup_torrent(hash_b)
+
+    assert {:ok, dead} = ElixirTorrent.download(path_a, download_dir: download_dir, resume: :skip)
+    assert {:ok, _} = ElixirTorrent.download(path_b, download_dir: download_dir, resume: :skip)
+    assert :ok = Supervisor.terminate_child(dead, Torrent.Model)
+
+    assert :ok = ElixirTorrent.stop_all_and_serialize()
+    assert {:ok, _} = Torrent.Session.load(hash_b)
+    refute hash_b in ElixirTorrent.list()
+  end
+
   test "public API reports invalid pids and malformed magnets" do
     assert {:error, :torrent_not_found} = ElixirTorrent.stats(self())
     assert {:error, _reason} = ElixirTorrent.download_magnet("not-a-magnet")
+  end
+
+  # Takes the place of the torrent's announce worker, so the test decides when the
+  # `stopped` announce is answered.
+  defp become_announce_worker(hash) do
+    key = {hash, PeerDiscovery.Announce}
+    [{worker, _}] = Registry.lookup(Registry, key)
+    :ok = DynamicSupervisor.terminate_child(PeerDiscovery.AnnouncesSupervisor, worker)
+    {:ok, _} = Registry.register(Registry, key, nil)
   end
 
   defp write_torrent!(name, length) do

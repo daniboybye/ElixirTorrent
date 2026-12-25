@@ -9,6 +9,9 @@ defmodule Torrents do
   """
 
   @default_stats_fields [:name, :speed, :downloaded, :bytes_size]
+  # Above the sum of one torrent's own limits: 5 s to disconnect its peers, 15 s for
+  # the `stopped` announce and 5 s to stop its supervisor.
+  @stop_timeout_ms 30_000
 
   @spec child_spec(term()) :: Supervisor.child_spec()
   def child_spec(_) do
@@ -137,9 +140,13 @@ defmodule Torrents do
 
     1. Stop active piece downloads
     2. Disconnect all peers (BEP 3 messages, then TCP close)
-    3. Tracker announce with `event=stopped`
-    4. Write session to `.elixir_torrent/state/{hash}.term`
+    3. Write session to `.elixir_torrent/state/{hash}.term`
+    4. Tracker announce with `event=stopped`
     5. Stop the torrent OTP process
+
+  The session is written before the announce: a dead tracker can hold the announce
+  for up to 15 seconds, and an application that is killed meanwhile must not lose
+  verified pieces.
 
   Returns `:ok` when the torrent is not found (already stopped).
   """
@@ -148,8 +155,8 @@ defmodule Torrents do
     with {:ok, pid} <- find_pid(hash),
          :ok <- stop_downloads(hash),
          :ok <- disconnect_peers(hash),
-         :ok <- announce_stopped(hash),
          :ok <- persist_session(hash),
+         :ok <- announce_stopped(hash),
          :ok <- stop_pid(pid) do
       :ok
     else
@@ -160,23 +167,32 @@ defmodule Torrents do
 
   @doc """
   Stops every active torrent and persists session state for each one.
+
+  Every session is written first, then the torrents are stopped side by side. The
+  host application usually has only a few seconds before it is killed, and one
+  torrent's `stopped` announce can wait 15 seconds for a dead tracker.
   """
   @spec stop_all_and_serialize() :: :ok
   def stop_all_and_serialize do
-    __MODULE__
-    |> DynamicSupervisor.which_children()
-    |> Enum.each(fn
-      {_id, pid, _type, _modules} when is_pid(pid) ->
-        case Torrent.get_hash(pid) do
-          nil -> :ok
-          hash -> _ = stop_and_serialize(hash)
-        end
+    hashes = list()
+    Enum.each(hashes, fn hash -> safely(fn -> persist_session(hash) end) end)
 
-      _ ->
-        :ok
-    end)
+    hashes
+    |> Task.async_stream(fn hash -> safely(fn -> stop_and_serialize(hash) end) end,
+      max_concurrency: max(length(hashes), 1),
+      ordered: false,
+      timeout: @stop_timeout_ms,
+      on_timeout: :kill_task
+    )
+    |> Stream.run()
+  end
 
-    :ok
+  # A torrent whose Model is already gone must not keep the others from being saved.
+  @spec safely((-> term())) :: term()
+  defp safely(fun) do
+    fun.()
+  catch
+    :exit, reason -> {:error, reason}
   end
 
   @doc """
