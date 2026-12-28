@@ -96,7 +96,7 @@ jobs:
         run: timeout 60s mix coveralls.json --no-compile
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           disable_search: true
           fail_ci_if_error: true
@@ -207,7 +207,7 @@ jobs:
         run: bash scripts/export-provenance.sh "$BUNDLE"
 
       - name: Attach signed artifact to the GitHub Release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           files: |
             elixir_torrent-*.tar
