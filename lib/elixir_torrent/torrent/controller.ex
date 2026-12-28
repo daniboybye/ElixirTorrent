@@ -139,7 +139,7 @@ defmodule Torrent.Controller do
     strategy = collapse_queued_next_piece(strategy)
 
     cond do
-      # Trackers can hold a stopping torrent for 15 seconds, and peers still connect
+      # Trackers can hold a stopping torrent for seconds, and peers still connect
       # and kick the pump. Its piece workers are gone, so there is nothing to start.
       stopping?(hash) ->
         :ok

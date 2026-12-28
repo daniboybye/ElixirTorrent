@@ -270,11 +270,16 @@ defmodule PeerDiscovery.Announce do
     {meta, %{state | requests: requests}}
   end
 
+  # Stopping waits this long for the trackers. libtorrent uses the same limit
+  # (`stop_tracker_timeout`): the event is a courtesy, and a host application that is
+  # quitting usually has about 10 seconds before it is killed.
+  @stopped_announce_timeout 5_000
+
   @spec stopped_announce(Torrent.hash()) :: :ok
   def stopped_announce(hash) do
     case GenServer.whereis(via(hash)) do
       nil -> :ok
-      pid -> GenServer.call(pid, :stopped_announce, 15_000)
+      pid -> GenServer.call(pid, :stopped_announce, @stopped_announce_timeout + 1_000)
     end
   catch
     :exit, _ -> :ok
@@ -396,12 +401,17 @@ defmodule PeerDiscovery.Announce do
     do: {:reply, private?, state}
 
   def handle_call(:stopped_announce, _, %__MODULE__{hash: hash, tiers: tiers} = state) do
-    tiers
-    |> List.flatten()
-    |> Enum.uniq()
-    |> Enum.each(fn announce ->
-      _ = Tracker.request!(announce, hash)
-    end)
+    urls = tiers |> List.flatten() |> Enum.uniq()
+
+    # Side by side, so that one dead tracker does not keep the event from the others.
+    Requests
+    |> Task.Supervisor.async_stream_nolink(urls, Tracker, :request!, [hash],
+      max_concurrency: max(length(urls), 1),
+      ordered: false,
+      timeout: @stopped_announce_timeout,
+      on_timeout: :kill_task
+    )
+    |> Stream.run()
 
     {:reply, :ok, state}
   end
