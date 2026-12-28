@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.8.4 - 2026-12-28
+
+Quitting is quick and no longer loses verified pieces. A torrent that is already
+complete finds peers again after a restart.
 
 ### Fixed
 
