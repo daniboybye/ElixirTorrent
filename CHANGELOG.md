@@ -8,6 +8,9 @@
   session of every torrent first and then stops them side by side. It used to go one
   torrent at a time and write each session only after the trackers had answered, so
   an application killed meanwhile went back to the last 30-second checkpoint.
+- Stopping a torrent waits at most 5 seconds for its trackers and tells all of them
+  at once. A tracker that did not answer used to hold the stop for 15 seconds and
+  kept the event from the trackers after it.
 - Stopping a torrent no longer logs a crash when a peer connects while its trackers
   are still being told. The torrent tried to start a piece although its download
   workers had already stopped.

@@ -127,6 +127,46 @@ defmodule PeerDiscoveryTest do
     assert :ok = PeerDiscovery.stopped_announce(hash)
   end
 
+  # A dead tracker used to keep the event from every tracker after it.
+  test "stopped_announce reaches a live tracker while a dead one hangs" do
+    hash = :crypto.strong_rand_bytes(20)
+    {dead_url, dead} = listen_as_tracker()
+    {live_url, live} = listen_as_tracker()
+
+    torrent = %Torrent{
+      hash: hash,
+      metadata: %{"name" => "stop", "announce-list" => [[dead_url], [live_url]]},
+      left: 50,
+      last_index: 0,
+      last_piece_length: 50
+    }
+
+    {:ok, model_pid} = Torrent.Model.start_link(torrent)
+    on_exit(fn -> TestSupport.Sync.safe_stop(model_pid, 5_000) end)
+    :ok = Torrent.Model.set_event(hash, Torrent.stopped())
+
+    # Only the `stopped` call runs here: the worker's own announces never start.
+    state = %PeerDiscovery.Announce{hash: hash, tiers: [[dead_url], [live_url]]}
+
+    caller =
+      spawn(fn -> PeerDiscovery.Announce.handle_call(:stopped_announce, nil, state) end)
+
+    on_exit(fn -> Process.exit(caller, :kill) end)
+
+    assert {:ok, _never_answered} = :gen_tcp.accept(dead, 4_000)
+    assert {:ok, socket} = :gen_tcp.accept(live, 4_000)
+    assert {:ok, request} = :gen_tcp.recv(socket, 0, 4_000)
+    assert request =~ "event=stopped"
+  end
+
+  defp listen_as_tracker do
+    {:ok, listen} =
+      :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+    {:ok, port} = :inet.port(listen)
+    {"http://127.0.0.1:#{port}/announce", listen}
+  end
+
   defp start_stop_tracker(body) do
     {:ok, listen} =
       :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
