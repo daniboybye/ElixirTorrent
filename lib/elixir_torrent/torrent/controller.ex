@@ -139,6 +139,11 @@ defmodule Torrent.Controller do
     strategy = collapse_queued_next_piece(strategy)
 
     cond do
+      # Trackers can hold a stopping torrent for 15 seconds, and peers still connect
+      # and kick the pump. Its piece workers are gone, so there is nothing to start.
+      stopping?(hash) ->
+        :ok
+
       Model.downloaded?(hash) ->
         mark_complete(hash)
 
@@ -328,6 +333,17 @@ defmodule Torrent.Controller do
   end
 
   defp start_piece_download(hash, index, strategy) do
+    do_start_piece_download(hash, index, strategy)
+  catch
+    # The torrent began to stop after `stopping?/1` was checked. A missing
+    # supervisor in a running torrent is a fault and still crashes.
+    :exit, reason ->
+      if stopping?(hash), do: :ok, else: exit(reason)
+  end
+
+  defp stopping?(hash), do: Model.get(hash, :event) == Torrent.stopped()
+
+  defp do_start_piece_download(hash, index, strategy) do
     pid = self()
 
     Downloads.piece(
