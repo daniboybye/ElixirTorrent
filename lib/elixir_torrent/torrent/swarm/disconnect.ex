@@ -1,13 +1,16 @@
 defmodule Torrent.Swarm.Disconnect do
   @moduledoc false
 
-  @disconnect_timeout_ms 5_000
+  # For the whole swarm: every peer is disconnected at once.
+  @disconnect_timeout_ms 2_000
 
   @spec all(Torrent.hash()) :: :ok
   def all(hash) do
-    hash
-    |> peer_pids()
+    pids = peer_pids(hash)
+
+    pids
     |> Task.async_stream(&Peer.disconnect/1,
+      max_concurrency: max(length(pids), 1),
       timeout: @disconnect_timeout_ms,
       ordered: false,
       on_timeout: :kill_task

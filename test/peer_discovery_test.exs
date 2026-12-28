@@ -146,7 +146,11 @@ defmodule PeerDiscoveryTest do
     :ok = Torrent.Model.set_event(hash, Torrent.stopped())
 
     # Only the `stopped` call runs here: the worker's own announces never start.
-    state = %PeerDiscovery.Announce{hash: hash, tiers: [[dead_url], [live_url]]}
+    state = %PeerDiscovery.Announce{
+      torrent_pid: self(),
+      hash: hash,
+      tiers: [[dead_url], [live_url]]
+    }
 
     caller =
       spawn(fn -> PeerDiscovery.Announce.handle_call(:stopped_announce, nil, state) end)

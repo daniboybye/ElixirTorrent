@@ -270,10 +270,12 @@ defmodule PeerDiscovery.Announce do
     {meta, %{state | requests: requests}}
   end
 
-  # Stopping waits this long for the trackers. libtorrent uses the same limit
-  # (`stop_tracker_timeout`): the event is a courtesy, and a host application that is
-  # quitting usually has about 10 seconds before it is killed.
-  @stopped_announce_timeout 5_000
+  # Stopping waits this long for the trackers. The event is a courtesy, and a host
+  # application that is quitting usually has about 10 seconds before it is killed.
+  # Hackney can need 5 more of them to give up a connection that is still open.
+  @stopped_announce_timeout 3_000
+  # Shorter than the limit above, so that the HTTP client gives up on its own.
+  @stopped_http_timeout 2_500
 
   @spec stopped_announce(Torrent.hash()) :: :ok
   def stopped_announce(hash) do
@@ -401,11 +403,16 @@ defmodule PeerDiscovery.Announce do
     do: {:reply, private?, state}
 
   def handle_call(:stopped_announce, _, %__MODULE__{hash: hash, tiers: tiers} = state) do
-    urls = tiers |> List.flatten() |> Enum.uniq()
+    urls =
+      tiers
+      |> List.flatten()
+      |> Enum.uniq()
+
+    opts = [http_timeout_ms: @stopped_http_timeout]
 
     # Side by side, so that one dead tracker does not keep the event from the others.
     Requests
-    |> Task.Supervisor.async_stream_nolink(urls, Tracker, :request!, [hash],
+    |> Task.Supervisor.async_stream_nolink(urls, Tracker, :request!, [hash, :auto, opts],
       max_concurrency: max(length(urls), 1),
       ordered: false,
       timeout: @stopped_announce_timeout,
