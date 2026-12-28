@@ -8,6 +8,9 @@
   session of every torrent first and then stops them side by side. It used to go one
   torrent at a time and write each session only after the trackers had answered, so
   an application killed meanwhile went back to the last 30-second checkpoint.
+- Stopping a torrent no longer logs a crash when a peer connects while its trackers
+  are still being told. The torrent tried to start a piece although its download
+  workers had already stopped.
 - A torrent that has lost its state process no longer keeps the others from being
   saved.
 - A unique local IPv6 address (`fc00::/7`, for example from a home router or

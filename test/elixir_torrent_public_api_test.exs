@@ -1,6 +1,34 @@
 defmodule ElixirTorrent.PublicApiTest do
   use ExUnit.Case, async: false
 
+  # A connected peer that has every piece and never sends anything.
+  defmodule SeedStub do
+    use GenServer
+
+    @spec child_spec(Peer.id()) :: Supervisor.child_spec()
+    def child_spec(id),
+      do: %{id: __MODULE__, start: {__MODULE__, :start_link, [id]}, restart: :temporary}
+
+    # `Torrent.Swarm` puts the hash in front of the child's own arguments.
+    @spec start_link(Torrent.hash(), Peer.id()) :: GenServer.on_start()
+    def start_link(hash, id), do: GenServer.start_link(__MODULE__, {Peer, {id, hash}})
+
+    @impl GenServer
+    def init({role, key}) do
+      {:ok, _} = Registry.register(Registry, {key, role}, nil)
+      if role == Peer, do: {:ok, _} = GenServer.start_link(__MODULE__, {Peer.Controller, key})
+      {:ok, key}
+    end
+
+    @impl GenServer
+    def handle_call({:has_index?, _index}, _from, key), do: {:reply, true, key}
+    def handle_call(:has_all?, _from, key), do: {:reply, true, key}
+    def handle_call(_other, _from, key), do: {:reply, nil, key}
+
+    @impl GenServer
+    def handle_cast(_message, key), do: {:noreply, key}
+  end
+
   setup do
     {:ok, _} = Application.ensure_all_started(:elixir_torrent)
 
@@ -140,6 +168,35 @@ defmodule ElixirTorrent.PublicApiTest do
     Enum.each(calls, &GenServer.reply(&1, :ok))
     assert :ok = Task.await(stop, 10_000)
     for hash <- hashes, do: refute(hash in ElixirTorrent.list())
+  end
+
+  # Seen live: the trackers held a stopping torrent for 15 seconds, a peer connected
+  # meanwhile, and the controller crashed on the piece supervisor that was gone.
+  test "a torrent that is stopping starts no piece when a peer kicks it", %{
+    download_dir: download_dir
+  } do
+    {path, hash, _} = write_torrent!("kicked.bin", 11)
+    cleanup_torrent(hash)
+    assert {:ok, _} = ElixirTorrent.download(path, download_dir: download_dir, resume: :skip)
+    become_announce_worker(hash)
+
+    Torrent.PiecesStatistic.inc(hash, 0)
+    [{controller, _}] = Registry.lookup(Registry, {hash, Torrent.Controller})
+    ref = Process.monitor(controller)
+
+    stop = Task.async(fn -> ElixirTorrent.stop_and_serialize(hash) end)
+    assert_receive {:"$gen_call", from, :stopped_announce}, 5_000
+    assert GenServer.whereis({:via, Registry, {Registry, {hash, Torrent.Downloads}}}) == nil
+
+    swarm = {:via, Registry, {Registry, {hash, Torrent.Swarm}}}
+    {:ok, _} = DynamicSupervisor.start_child(swarm, {SeedStub, Peer.id()})
+    assert Torrent.Swarm.any_has_piece?(hash, 0)
+    :ok = Torrent.Controller.kick(hash)
+    _ = :sys.get_state(controller)
+    refute_received {:DOWN, ^ref, :process, _, _}
+
+    GenServer.reply(from, :ok)
+    assert :ok = Task.await(stop, 10_000)
   end
 
   test "stop_all_and_serialize saves the others when one torrent has lost its Model", %{
