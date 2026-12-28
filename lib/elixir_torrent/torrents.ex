@@ -9,9 +9,9 @@ defmodule Torrents do
   """
 
   @default_stats_fields [:name, :speed, :downloaded, :bytes_size]
-  # Above the sum of one torrent's own limits: 5 s to disconnect its peers, 6 s for
-  # the `stopped` announce and 5 s to stop its supervisor.
-  @stop_timeout_ms 20_000
+  # One torrent usually needs up to 2 s to disconnect its peers and 3 s for the
+  # `stopped` announce. Its session is saved before this limit starts.
+  @stop_timeout_ms 7_000
 
   @spec child_spec(term()) :: Supervisor.child_spec()
   def child_spec(_) do
@@ -146,7 +146,7 @@ defmodule Torrents do
     5. Stop the torrent OTP process
 
   The session is written before the announce: a dead tracker can hold the announce
-  for up to 5 seconds, and an application that is killed meanwhile must not lose
+  for up to 3 seconds, and an application that is killed meanwhile must not lose
   verified pieces.
 
   Returns `:ok` when the torrent is not found (already stopped).
@@ -172,7 +172,8 @@ defmodule Torrents do
 
   Every session is written first, then the torrents are stopped side by side. The
   host application usually has only a few seconds before it is killed, and one
-  torrent's `stopped` announce can wait 5 seconds for a dead tracker.
+  torrent's `stopped` announce can wait 3 seconds for a dead tracker. A torrent that
+  has not stopped after 7 seconds is left to the exit of the application.
   """
   @spec stop_all_and_serialize() :: :ok
   def stop_all_and_serialize do
